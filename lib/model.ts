@@ -46,9 +46,13 @@ export interface FarmPlanSummary {
   chain_tier: string;
   hold_days: number;
   expected_return_usd: number;
+  net_of_gas_usd: number;
+  net_gas_per_hr: number;
+  net_after_carry_usd: number;
+  net_carry_per_hr: number;
   net_ev_usd: number;
   net_usd_per_hour: number;
-  verdict: 'STRONG FARM' | 'SELECTIVE' | 'SKIP / LOW EV';
+  verdict: 'STRONG FARM' | 'MARGINAL' | 'SKIP';
 }
 
 export interface BoardRow {
@@ -86,9 +90,13 @@ export interface BoardRow {
   farm_cost_usd: number;
   farm_hours: number;
   expected_return_usd: number;
+  net_of_gas_usd: number;
+  net_gas_per_hr: number;
+  net_after_carry_usd: number;
+  net_carry_per_hr: number;
   net_ev_usd: number;
   net_usd_per_hour: number;
-  verdict: 'STRONG FARM' | 'SELECTIVE' | 'SKIP / LOW EV';
+  verdict: 'STRONG FARM' | 'MARGINAL' | 'SKIP';
   farm_steps: string[];
 }
 
@@ -150,9 +158,13 @@ export interface CompactRadarRow {
   farm_cost_usd: number;
   farm_hours: number;
   expected_return_usd: number;
+  net_of_gas_usd: number;
+  net_gas_per_hr: number;
+  net_after_carry_usd: number;
+  net_carry_per_hr: number;
   net_ev_usd: number;
   net_usd_per_hour: number;
-  verdict: 'STRONG FARM' | 'SELECTIVE' | 'SKIP / LOW EV';
+  verdict: 'STRONG FARM' | 'MARGINAL' | 'SKIP';
 }
 
 export interface FeatureGateEntry {
@@ -185,6 +197,7 @@ export interface OddsModelParams {
   means: number[];
   stds: number[];
   eb_cat: Record<string, number>;
+  root_counts: Record<string, number>;
   med_age: number;
   c7_min: number;
   c7_max: number;
@@ -250,8 +263,10 @@ export interface RawTrainMcap {
 }
 
 export interface RawTrainOdds {
+  slug_root: string;
   category: string;
-  age_days: number | null;
+  age_days: number;
+  tvl_usd: number;
   change_7d: number;
   chains_len: number;
   y: number;
@@ -300,10 +315,10 @@ export class SnapshotError extends Error {
   }
 }
 
-export const MODEL_VERSION = 'huber-clean92-v5';
+export const MODEL_VERSION = 'huber-clean92-v6';
 export const DEFAULT_CAPITAL_USD = 10_000;
-export const DEFAULT_AIRDROP_SHARE = 0.08;
-export const DEFAULT_HOLD_DAYS = 30;
+export const DEFAULT_AIRDROP_SHARE = 0.075;
+export const DEFAULT_HOLD_DAYS = 90;
 export const CARRY_APR = 0.045;
 
 const DAY_MS = 86_400_000;
@@ -524,16 +539,28 @@ function predictValueWithTerms(rows: SnapshotProtocol[], fit: ValueModelParams &
   });
 }
 
-function buildOddsFeatures(rows: SnapshotProtocol[], terms: string[], asOf: string, medAge: number, ebCat: Record<string, number>): number[][] {
+function buildOddsFeatures(
+  rows: SnapshotProtocol[],
+  terms: string[],
+  asOf: string,
+  medAge: number,
+  ebCat: Record<string, number>,
+  rootCounts: Record<string, number>,
+  isTrain: boolean,
+): number[][] {
   return rows.map((r) => {
     const a = ageDays(asOf, r.listed_at) ?? medAge;
     const [n1, n2] = boxMullerNoise(r.slug);
+    const rt = r.slug.split('-')[0]!;
+    const cnt = rootCounts[rt] ?? 0;
+    const sib = isTrain && isTokenized(r) ? (cnt > 1 ? 1 : 0) : (cnt > 0 ? 1 : 0);
     const map: Record<string, number> = {
       age_years: a / 365.25,
+      log10_tvl: Math.log10(r.tvl_usd),
       c7: clamp(r.change_7d ?? 0, -40, 40),
       cat_eb: ebCat[r.category ?? 'Other'] ?? 0,
-      log_tvl: Math.log(r.tvl_usd),
       log1p_chains: Math.log1p(r.chains.length),
+      sib_family: sib,
       noise1: n1,
       noise2: n2,
     };
@@ -546,11 +573,16 @@ function fitOddsWithTerms(trainRows: SnapshotProtocol[], terms: string[], asOf: 
   const pGlob = y.reduce((s, v) => s + v, 0) / y.length;
   const k_eb = 20;
   const catTok = new Map<string, number[]>();
+  const root_counts: Record<string, number> = {};
   for (let i = 0; i < trainRows.length; i++) {
     const c = trainRows[i]!.category ?? 'Other';
     const arr = catTok.get(c) ?? [];
     arr.push(y[i]!);
     catTok.set(c, arr);
+    if (y[i] === 1) {
+      const rt = trainRows[i]!.slug.split('-')[0]!;
+      root_counts[rt] = (root_counts[rt] ?? 0) + 1;
+    }
   }
   const eb_cat: Record<string, number> = {};
   const priorLogOdds = Math.log(pGlob / Math.max(1e-9, 1 - pGlob));
@@ -562,19 +594,19 @@ function fitOddsWithTerms(trainRows: SnapshotProtocol[], terms: string[], asOf: 
   const med_age = knownAges.length > 0 ? medianSorted(knownAges) : 365;
   const l2_penalty = 15;
   if (terms.length === 0) {
-    return { terms: [], beta: [priorLogOdds], means: [], stds: [], eb_cat, med_age, c7_min: -40, c7_max: 40, k_eb, l2_penalty, n_train: trainRows.length };
+    return { terms: [], beta: [priorLogOdds], means: [], stds: [], eb_cat, root_counts, med_age, c7_min: -40, c7_max: 40, k_eb, l2_penalty, n_train: trainRows.length };
   }
-  const raw = buildOddsFeatures(trainRows, terms, asOf, med_age, eb_cat);
+  const raw = buildOddsFeatures(trainRows, terms, asOf, med_age, eb_cat, root_counts, true);
   const { means, stds } = standardizeFit(raw);
   const X = standardizeApply(raw, means, stds);
   const penalties = [0, ...terms.map((t) => (t.startsWith('noise') ? 2 : l2_penalty))];
   const beta = fitLogisticL2(X, y, penalties, 30);
-  return { terms, beta, means, stds, eb_cat, med_age, c7_min: -40, c7_max: 40, k_eb, l2_penalty, n_train: trainRows.length };
+  return { terms, beta, means, stds, eb_cat, root_counts, med_age, c7_min: -40, c7_max: 40, k_eb, l2_penalty, n_train: trainRows.length };
 }
 
 function predictOddsWithTerms(rows: SnapshotProtocol[], fit: OddsModelParams, asOf: string): number[] {
   if (fit.terms.length === 0) return rows.map(() => sigmoid(fit.beta[0]!));
-  const raw = buildOddsFeatures(rows, fit.terms, asOf, fit.med_age, fit.eb_cat);
+  const raw = buildOddsFeatures(rows, fit.terms, asOf, fit.med_age, fit.eb_cat, fit.root_counts, false);
   return raw.map((vec) => {
     let z = fit.beta[0]!;
     for (let j = 0; j < vec.length; j++) z += fit.beta[j + 1]! * ((vec[j]! - fit.means[j]!) / fit.stds[j]!);
@@ -698,7 +730,7 @@ function measureRangeHonesty(mcapRows: SnapshotProtocol[], terms: string[], asOf
 
 function evalOddsTwoTests(oddsCohort: SnapshotProtocol[], terms: string[], asOf: string) {
   const dated = oddsCohort.filter((r) => r.listed_at !== null).sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : a.listed_at! > b.listed_at! ? 1 : bySlugLex(a, b)));
-  const wfSplit = Math.floor(dated.length * 0.55);
+  const wfSplit = Math.floor(dated.length * 0.6);
   const oTr = dated.slice(0, wfSplit), oTe = dated.slice(wfSplit);
   const wfFit = fitOddsWithTerms(oTr, terms, asOf);
   const wf = classificationMetrics(oTe.map((r) => (isTokenized(r) ? 1 : 0)), predictOddsWithTerms(oTe, wfFit, asOf));
@@ -717,7 +749,7 @@ function evalOddsTwoTests(oddsCohort: SnapshotProtocol[], terms: string[], asOf:
   return { splitDate: oTe[0]!.listed_at!, nTr: oTr.length, nTe: oTe.length, wf, cv5: classificationMetrics(cvY, cvP), cvY, cvP };
 }
 
-function runFeatureGateAndValidations(mcap92: SnapshotProtocol[], odds310: SnapshotProtocol[], asOf: string) {
+function runFeatureGateAndValidations(mcap92: SnapshotProtocol[], odds518: SnapshotProtocol[], asOf: string) {
   const feature_gate: FeatureGateEntry[] = [];
 
   // Value Model Two-Test Gate
@@ -771,13 +803,13 @@ function runFeatureGateAndValidations(mcap92: SnapshotProtocol[], odds310: Snaps
     note: 'Box-Muller random noise',
   });
 
-  // Odds Model Two-Test Gate (WF Brier + 5F Brier, no unlisted spike)
-  const oddsBase = evalOddsTwoTests(odds310, [], asOf);
+  // Odds Model Two-Test Gate (518 dated peers, WF Brier + 5F Brier, leak-free sibling family)
+  const oddsBase = evalOddsTwoTests(odds518, [], asOf);
   let oddsActive = ['age_years'];
-  let oddsCurr = evalOddsTwoTests(odds310, oddsActive, asOf);
+  let oddsCurr = evalOddsTwoTests(odds518, oddsActive, asOf);
   feature_gate.push({
     model: 'odds',
-    feature: 'Age (Years, med imp.)',
+    feature: 'Age (Years)',
     wf_metric: oddsCurr.wf.brier,
     wf_delta: round4(oddsCurr.wf.brier - oddsBase.wf.brier),
     cv5_metric: oddsCurr.cv5.brier,
@@ -787,12 +819,13 @@ function runFeatureGateAndValidations(mcap92: SnapshotProtocol[], odds310: Snaps
     note: 'Maturity hazard vs base rate',
   });
   for (const cand of [
-    { id: 'log_tvl', label: 'log(TVL) Size' },
+    { id: 'log10_tvl', label: 'log10(TVL) Size' },
     { id: 'c7', label: '7d Growth (wins.)' },
     { id: 'cat_eb', label: 'Category EB Log-Odds' },
     { id: 'log1p_chains', label: 'log1p(Chains)' },
+    { id: 'sib_family', label: 'Sibling Token Family' },
   ]) {
-    const res = evalOddsTwoTests(odds310, [...oddsActive, cand.id], asOf);
+    const res = evalOddsTwoTests(odds518, [...oddsActive, cand.id], asOf);
     const dwf = round4(res.wf.brier - oddsCurr.wf.brier);
     const d5f = round4(res.cv5.brier - oddsCurr.cv5.brier);
     const keep = dwf < 0 && d5f < 0;
@@ -809,7 +842,7 @@ function runFeatureGateAndValidations(mcap92: SnapshotProtocol[], odds310: Snaps
     });
     if (keep) { oddsActive = [...oddsActive, cand.id]; oddsCurr = res; }
   }
-  const oddsNoise = evalOddsTwoTests(odds310, [...oddsActive, 'noise1', 'noise2'], asOf);
+  const oddsNoise = evalOddsTwoTests(odds518, [...oddsActive, 'noise1', 'noise2'], asOf);
   const oddsNoiseRejected = oddsNoise.wf.brier > oddsCurr.wf.brier || oddsNoise.cv5.brier > oddsCurr.cv5.brier;
   feature_gate.push({
     model: 'odds',
@@ -824,7 +857,7 @@ function runFeatureGateAndValidations(mcap92: SnapshotProtocol[], odds310: Snaps
   });
 
   const valueModel = fitValueWithTerms(mcap92, valActive, asOf);
-  const oddsModel = fitOddsWithTerms(odds310, oddsActive, asOf);
+  const oddsModel = fitOddsWithTerms(odds518, oddsActive, asOf);
   const range_honesty = measureRangeHonesty(mcap92, valActive, asOf, valCurr.folds);
 
   const paired = oddsCurr.cvP.map((p, i) => ({ p, y: oddsCurr.cvY[i]! })).sort((a, b) => a.p - b.p);
@@ -858,7 +891,7 @@ function runFeatureGateAndValidations(mcap92: SnapshotProtocol[], odds310: Snaps
         value_n: mcap92.length, huber_medae_factor: valCurr.cv5.medaeFactor, huber_r2_log: valCurr.cv5.r2Log, huber_rmse_log: valCurr.cv5.rmseLog,
         starter_medae_factor: valCurr.cv5S.medaeFactor, starter_rmse_log: valCurr.cv5S.rmseLog,
         noise_medae_factor: valNoise.cv5.medaeFactor, noise_rmse_log: valNoise.cv5.rmseLog, value_noise_rejected: valNoiseRejected,
-        odds_n: odds310.length, odds_roc_auc: oddsCurr.cv5.rocAuc, odds_brier: oddsCurr.cv5.brier, odds_logloss: oddsCurr.cv5.logloss,
+        odds_n: odds518.length, odds_roc_auc: oddsCurr.cv5.rocAuc, odds_brier: oddsCurr.cv5.brier, odds_logloss: oddsCurr.cv5.logloss,
         noise_odds_roc_auc: oddsNoise.cv5.rocAuc, noise_odds_brier: oddsNoise.cv5.brier, odds_noise_rejected: oddsNoiseRejected,
       },
       range_honesty,
@@ -1010,14 +1043,18 @@ export function buildFarmPlan(
   const total_minutes = steps.reduce((acc, s) => acc + s.time_min, 0);
   const total_hours = round2(total_minutes / 60);
   const expected_return_usd = round2(expectedLaunchValueUsd * airdropShare * (capitalUsd / p.tvl_usd));
-  const net_ev_usd = round2(expected_return_usd - total_cost_usd);
-  const net_usd_per_hour = round2(net_ev_usd / total_hours);
-  const verdict: 'STRONG FARM' | 'SELECTIVE' | 'SKIP / LOW EV' =
-    net_usd_per_hour >= 25 && net_ev_usd > 0 ? 'STRONG FARM' : net_usd_per_hour >= 5 && net_ev_usd > 0 ? 'SELECTIVE' : 'SKIP / LOW EV';
+  const net_of_gas_usd = round2(expected_return_usd - total_gas_usd);
+  const net_gas_per_hr = round2(net_of_gas_usd / total_hours);
+  const net_after_carry_usd = round2(expected_return_usd - total_cost_usd);
+  const net_carry_per_hr = round2(net_after_carry_usd / total_hours);
+  const verdict: 'STRONG FARM' | 'MARGINAL' | 'SKIP' =
+    net_carry_per_hr >= 25 && net_after_carry_usd > 0 ? 'STRONG FARM' : net_of_gas_usd > 0 ? 'MARGINAL' : 'SKIP';
 
   return {
     steps, total_gas_usd, opp_carry_usd: oppCarry, total_cost_usd, total_minutes, total_hours,
-    primary_chain: primary, chain_tier: tier, hold_days: holdDays, expected_return_usd, net_ev_usd, net_usd_per_hour, verdict,
+    primary_chain: primary, chain_tier: tier, hold_days: holdDays, expected_return_usd,
+    net_of_gas_usd, net_gas_per_hr, net_after_carry_usd, net_carry_per_hr,
+    net_ev_usd: net_of_gas_usd, net_usd_per_hour: net_gas_per_hr, verdict,
   };
 }
 
@@ -1055,9 +1092,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const parentSymTok = tokenizedProts.filter((p) => p.gecko_id === null && p.symbol !== null && exclusionReason(p) === null);
   const excludedTok = tokenizedProts.filter((p) => exclusionReason(p) !== null);
   const mcap92 = standaloneTok.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0);
-  const odds310 = [...standaloneTok, ...cleanPretoken].sort(bySlugLex);
+  const odds518 = snapshot.protocols.filter((p) => (isTokenized(p) || exclusionReason(p) === null || watchlistSet.has(p.slug)) && p.listed_at !== null).sort(bySlugLex);
 
-  const { valueModel, oddsModel, validation } = runFeatureGateAndValidations(mcap92, odds310, snapshot.as_of);
+  const { valueModel, oddsModel, validation } = runFeatureGateAndValidations(mcap92, odds518, snapshot.as_of);
   const { eb_cat: _ebv, residuals: _res, weights: _w, ...valueModelPublic } = valueModel;
 
   const condLogs = predictValueWithTerms(cleanPretoken, valueModel, snapshot.as_of);
@@ -1088,6 +1125,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     token_odds: c.odds, implied_value_usd: c.expectedLaunchVal, rank_best: c.rankBest, rank_worst: c.rankWorst,
     cheapest_chain: c.farm.primary_chain, hold_days: c.farm.hold_days, farm_gas_usd: c.farm.total_gas_usd, opp_carry_usd: c.farm.opp_carry_usd,
     farm_cost_usd: c.farm.total_cost_usd, farm_hours: c.farm.total_hours, expected_return_usd: c.farm.expected_return_usd,
+    net_of_gas_usd: c.farm.net_of_gas_usd, net_gas_per_hr: c.farm.net_gas_per_hr,
+    net_after_carry_usd: c.farm.net_after_carry_usd, net_carry_per_hr: c.farm.net_carry_per_hr,
     net_ev_usd: c.farm.net_ev_usd, net_usd_per_hour: c.farm.net_usd_per_hour, verdict: c.farm.verdict, farm_steps: c.farm.steps.map((s) => s.text),
   }));
 
@@ -1100,8 +1139,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     cheapest_chain: c.farm.primary_chain, hold_days: c.farm.hold_days,
     steps_meta: c.farm.steps.map((s) => ({ label: s.label, action: s.action, cost_usd: s.cost_usd, time_min: s.time_min, opp_note: s.opp_note })),
     farm_gas_usd: c.farm.total_gas_usd, opp_carry_usd: c.farm.opp_carry_usd, farm_cost_usd: c.farm.total_cost_usd,
-    farm_hours: c.farm.total_hours, expected_return_usd: c.farm.expected_return_usd, net_ev_usd: c.farm.net_ev_usd,
-    net_usd_per_hour: c.farm.net_usd_per_hour, verdict: c.farm.verdict,
+    farm_hours: c.farm.total_hours, expected_return_usd: c.farm.expected_return_usd,
+    net_of_gas_usd: c.farm.net_of_gas_usd, net_gas_per_hr: c.farm.net_gas_per_hr,
+    net_after_carry_usd: c.farm.net_after_carry_usd, net_carry_per_hr: c.farm.net_carry_per_hr,
+    net_ev_usd: c.farm.net_ev_usd, net_usd_per_hour: c.farm.net_usd_per_hour, verdict: c.farm.verdict,
   }));
 
   const board_checksum = computeBoardChecksum(board);
@@ -1119,7 +1160,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
 
   const train_mcap: RawTrainMcap[] = mcap92.map((r) => ({ tvl_usd: r.tvl_usd, mcap_usd: r.mcap_usd!, age_days: ageDays(snapshot.as_of, r.listed_at) }));
-  const train_odds: RawTrainOdds[] = odds310.map((r) => ({ category: r.category ?? 'Other', age_days: ageDays(snapshot.as_of, r.listed_at), change_7d: clamp(r.change_7d ?? 0, -40, 40), chains_len: r.chains.length, y: isTokenized(r) ? 1 : 0 }));
+  const train_odds: RawTrainOdds[] = odds518.map((r) => ({ slug_root: r.slug.split('-')[0]!, category: r.category ?? 'Other', age_days: ageDays(snapshot.as_of, r.listed_at)!, tvl_usd: r.tvl_usd, change_7d: clamp(r.change_7d ?? 0, -40, 40), chains_len: r.chains.length, y: isTokenized(r) ? 1 : 0 }));
 
   const radar: RadarData = {
     as_of: snapshot.as_of, source: snapshot.source, floor_usd: snapshot.floor_usd, model_version: MODEL_VERSION, board_checksum,
@@ -1127,7 +1168,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     accounting: {
       total_snapshot: snapshot.protocols.length, ranked_pretoken: board.length, excluded: excluded.length, tokenized: tokenized.length,
       tokenized_standalone: standaloneTok.length, tokenized_parent_symbol: parentSymTok.length, tokenized_excluded: excludedTok.length,
-      clean_mcap_train: mcap92.length, odds_train_total: odds310.length, watchlist_total: snapshot.watchlist.length,
+      clean_mcap_train: mcap92.length, odds_train_total: odds518.length, watchlist_total: snapshot.watchlist.length,
       watchlist_covered: board.filter((r) => r.in_watchlist).length, parent_linked_50m: board.filter((r) => r.cohort === 'parent_linked_50m').length,
       early_under_50m: board.filter((r) => r.cohort === 'early_under_50m').length, sibling_alerts: board.filter((r) => r.sibling_token !== null).length,
     },

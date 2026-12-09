@@ -1,5 +1,5 @@
 :root {
-  --canvas: #f4f6f4; --surface: #fff; --alt: #eff3f1; --ink: #0f172a; --muted: #475569; --line: #d4dde3;
+  --canvas: #f4f6f4; --surface: #fff; --alt: #eff3f1; --ink: #0f172a; --muted: #475569; --line: #cbd5e1;
   --acc: #057a55; --acc-deep: #064e3b; --acc-soft: #e6f6ef; --cob: #1d4ed8; --cob-soft: #eff6ff;
   --amb: #b45309; --amb-soft: #fef3c7; --neg: #be123c; --neg-soft: #ffe4e6;
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -60,7 +60,7 @@ button { cursor: pointer; }
 .table-card { overflow: hidden; }
 .table-wrap { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
-th, td { padding: 6.5px 9px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+th, td { padding: 5.5px 9px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
 th { background: var(--alt); font-size: 10px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; }
 th button { border: 0; background: none; padding: 0; font: inherit; color: inherit; text-transform: inherit; }
 .compact-tbl th, .compact-tbl td { padding: 3.5px 6px; font-size: 11px; }
@@ -73,9 +73,10 @@ tbody tr[data-selected="true"] { background: var(--acc-soft); }
 .badge-wl, .badge-strong { background: var(--acc-soft); color: var(--acc); border: 1px solid #b5dfd0; }
 .badge-parent { background: var(--cob-soft); color: var(--cob); border: 1px solid #bfdbfe; }
 .badge-early, .badge-skip { background: var(--alt); color: var(--muted); border: 1px solid var(--line); }
-.badge-sib, .badge-selective { background: var(--amb-soft); color: var(--amb); border: 1px solid #fde68a; }
-.badge-warn { background: var(--neg-soft); color: var(--neg); }
+.badge-sib, .badge-marginal { background: var(--amb-soft); color: var(--amb); border: 1px solid #fde68a; }
+.badge-warn, .badge-skip-ev { background: var(--neg-soft); color: var(--neg); }
 .pos { color: var(--acc); }
+.amb { color: var(--amb); }
 .neg { color: var(--neg); }
 .muted-num { color: var(--muted); }
 .ci-wrap { display: grid; gap: 3px; min-width: 145px; }
