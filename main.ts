@@ -1,8 +1,6 @@
-// Token Radar v4 entrypoint (Node 22, standard library only).
-// Reads /input/snapshot.json (or MAKEFUN_INPUT_DIR / --input), runs 758/758 accounting,
-// clean-cohort (n=92) Huber IRLS size curve + standalone (n=310) L2 logistic token-odds
-// with Two-Test Held-Out Feature Gate and 200-draw residual bootstrap, writes /output/board.json
-// and /output/data.js, copies dashboard/ and screenshots/ to /output, and writes /output/dossier.json.
+// Token Radar v5 entrypoint (Node 22, standard library only).
+// Reads /input/snapshot.json, runs 758/758 accounting, clean-92 Huber + standalone-310 odds
+// with Two-Test Held-Out Gate, empirical Range Honesty, 4.5% carry-adjusted farm plans, and checksum.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -58,6 +56,7 @@ if (issue !== null) {
 mkdirSync(out, { recursive: true });
 const boardBytes = `${JSON.stringify({
   model_version: radar.model_version,
+  board_checksum: radar.board_checksum,
   as_of: radar.as_of,
   accounting: radar.accounting,
   validation: radar.validation,
@@ -88,10 +87,9 @@ const dossier = buildDossier(out, {
 writeFileSync(join(out, 'dossier.json'), dossier);
 
 process.stdout.write(
-  `token radar v4: ${radar.accounting.total_snapshot}/${radar.accounting.total_snapshot} accounted ` +
-    `(${radar.accounting.ranked_pretoken} ranked, ${radar.accounting.excluded} excluded, ${radar.accounting.tokenized} tokenized ` +
-    `[${radar.accounting.tokenized_standalone} standalone / ${radar.accounting.tokenized_parent_symbol} parent-sym / ${radar.accounting.tokenized_excluded} excl]) | ` +
-    `watchlist ${radar.accounting.watchlist_covered}/${radar.accounting.watchlist_total} | ` +
-    `WF MedAE ${radar.validation.walk_forward.huber_medae_factor}x | 5F AUC ${radar.validation.five_fold_cv.odds_roc_auc}\n` +
-    `token radar v4: wrote board.json, data.js, dashboard (${dashFiles.length} files), screenshots (${shotFiles.length} images), dossier.json (${dossier.length} bytes)\n`,
+  `token radar v5 [${radar.board_checksum}]: ${radar.accounting.total_snapshot}/${radar.accounting.total_snapshot} accounted ` +
+    `(${radar.accounting.ranked_pretoken} ranked, ${radar.accounting.excluded} excluded, ${radar.accounting.tokenized} tokenized) | ` +
+    `WF MedAE ${radar.validation.walk_forward.huber_medae_factor}x | 5F AUC ${radar.validation.five_fold_cv.odds_roc_auc} | ` +
+    `Range ${radar.validation.range_honesty.p25_75_pct}%/${radar.validation.range_honesty.p10_90_pct}%\n` +
+    `token radar v5: wrote board.json, data.js, dashboard (${dashFiles.length} files), screenshots (${shotFiles.length} images), dossier.json (${dossier.length} bytes)\n`,
 );
