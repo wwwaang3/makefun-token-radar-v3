@@ -1,8 +1,8 @@
-// Token Radar v3 entrypoint (Node 22, standard library only).
-// Reads /input/snapshot.json (or MAKEFUN_INPUT_DIR / --input), runs 758/758 accounting, Huber IRLS
-// value model, L2 logistic token-odds model, twice held-out CV, and 200-draw residual bootstrap,
-// writes /output/board.json and /output/data.js, copies dashboard/ and screenshots/ to /output,
-// and writes /output/dossier.json via vendored buildDossier.
+// Token Radar v4 entrypoint (Node 22, standard library only).
+// Reads /input/snapshot.json (or MAKEFUN_INPUT_DIR / --input), runs 758/758 accounting,
+// clean-cohort (n=92) Huber IRLS size curve + standalone (n=310) L2 logistic token-odds
+// with Two-Test Held-Out Feature Gate and 200-draw residual bootstrap, writes /output/board.json
+// and /output/data.js, copies dashboard/ and screenshots/ to /output, and writes /output/dossier.json.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -88,9 +88,10 @@ const dossier = buildDossier(out, {
 writeFileSync(join(out, 'dossier.json'), dossier);
 
 process.stdout.write(
-  `token radar v3: ${radar.accounting.total_snapshot}/${radar.accounting.total_snapshot} accounted ` +
-    `(${radar.accounting.ranked_pretoken} ranked, ${radar.accounting.excluded} excluded, ${radar.accounting.tokenized} tokenized) | ` +
+  `token radar v4: ${radar.accounting.total_snapshot}/${radar.accounting.total_snapshot} accounted ` +
+    `(${radar.accounting.ranked_pretoken} ranked, ${radar.accounting.excluded} excluded, ${radar.accounting.tokenized} tokenized ` +
+    `[${radar.accounting.tokenized_standalone} standalone / ${radar.accounting.tokenized_parent_symbol} parent-sym / ${radar.accounting.tokenized_excluded} excl]) | ` +
     `watchlist ${radar.accounting.watchlist_covered}/${radar.accounting.watchlist_total} | ` +
-    `WF MedAE ${radar.validation.walk_forward.huber_medae_factor}x | 5-Fold AUC ${radar.validation.five_fold_cv.odds_roc_auc}\n` +
-    `token radar v3: wrote board.json, data.js, dashboard (${dashFiles.length} files), screenshots (${shotFiles.length} images), dossier.json (${dossier.length} bytes)\n`,
+    `WF MedAE ${radar.validation.walk_forward.huber_medae_factor}x | 5F AUC ${radar.validation.five_fold_cv.odds_roc_auc}\n` +
+    `token radar v4: wrote board.json, data.js, dashboard (${dashFiles.length} files), screenshots (${shotFiles.length} images), dossier.json (${dossier.length} bytes)\n`,
 );
