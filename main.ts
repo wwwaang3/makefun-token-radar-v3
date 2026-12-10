@@ -87,9 +87,9 @@ const dossier = buildDossier(out, {
 writeFileSync(join(out, 'dossier.json'), dossier);
 
 process.stdout.write(
-  `token radar v6 [${radar.board_checksum}]: ${radar.accounting.total_snapshot}/${radar.accounting.total_snapshot} accounted ` +
+  `token radar v7 [${radar.board_checksum}]: ${radar.accounting.total_snapshot}/${radar.accounting.total_snapshot} accounted ` +
     `(${radar.accounting.ranked_pretoken} ranked, ${radar.accounting.excluded} excluded, ${radar.accounting.tokenized} tokenized) | ` +
     `WF MedAE ${radar.validation.walk_forward.huber_medae_factor}x | 5F AUC ${radar.validation.five_fold_cv.odds_roc_auc} | ` +
-    `Range ${radar.validation.range_honesty.p25_75_pct}%/${radar.validation.range_honesty.p10_90_pct}%\n` +
-    `token radar v6: wrote board.json, data.js, dashboard (${dashFiles.length} files), screenshots (${shotFiles.length} images), dossier.json (${dossier.length} bytes)\n`,
+    `WF Range ${radar.validation.range_honesty.wf_p25_75_pct}%/${radar.validation.range_honesty.wf_p10_90_pct}%\n` +
+    `token radar v7: wrote board.json, data.js, dashboard (${dashFiles.length} files), screenshots (${shotFiles.length} images), dossier.json (${dossier.length} bytes)\n`,
 );

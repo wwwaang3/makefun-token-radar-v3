@@ -1,4 +1,4 @@
-// Token Radar v6 browser refit, checksum, and carry/gas farm engine.
+// Token Radar v7 browser live-refit, checksum, nearest-comp, and carry/gas farm engine.
 (function (global) {
   'use strict';
 
@@ -61,7 +61,7 @@
       for (var j2 = 0; j2 < p; j2++) A[j2][j2] += pens[j2];
       beta = solveLinear(A, b);
       var abs = X.map(function (xi, i2) { var pr = 0; for (var j3 = 0; j3 < p; j3++) pr += xi[j3] * beta[j3]; return Math.abs(y[i2] - pr); });
-      var sc = Math.max(0.25, median(abs) / 0.6745);
+      var sc = Math.max(0.1, median(abs) / 0.6745);
       for (var i3 = 0; i3 < n; i3++) { var u = abs[i3] / sc; w[i3] = u <= delta ? 1 : delta / u; }
     }
     return beta;
@@ -87,20 +87,19 @@
     var tm = data.train_mcap || [], vmS = data.value_model;
     var kaM = tm.map(function (r) { return r.age_days; }).filter(function (a) { return a !== null; });
     var medM = kaM.length ? median(kaM) : 365;
-    var stM = stdize(tm.map(function (r) {
-      var m = { log_tvl: Math.log(r.tvl_usd), log1p_age: Math.log1p(r.age_days === null ? medM : r.age_days) };
-      return vmS.terms.map(function (t) { return m[t] || 0; });
-    }));
-    var betaM = fitHuber(stM.X, tm.map(function (r) { return Math.log(r.mcap_usd); }), vmS.l2_penalties, vmS.huber_delta, 35);
+    var XM = tm.map(function (r) {
+      var m = { log10_tvl: Math.log10(r.tvl_usd), log1p_age: Math.log1p(r.age_days === null ? medM : r.age_days) };
+      return [1].concat(vmS.terms.map(function (t) { return m[t] || 0; }));
+    });
+    var betaM = fitHuber(XM, tm.map(function (r) { return Math.log10(r.mcap_usd); }), vmS.l2_penalties, vmS.huber_delta, 35);
 
     var to = data.train_odds || [], omS = data.odds_model, yO = to.map(function (r) { return r.y; });
     var pGlob = yO.reduce(function (s, v) { return s + v; }, 0) / Math.max(1, yO.length);
-    var prior = Math.log(pGlob / Math.max(1e-9, 1 - pGlob)), cmap = {}, rcnt = {};
+    var prior = Math.log(pGlob / Math.max(1e-9, 1 - pGlob)), cmap = {};
     to.forEach(function (r) {
       var c = r.category || 'Other';
       if (!cmap[c]) cmap[c] = [0, 0];
       cmap[c][0] += r.y; cmap[c][1] += 1;
-      if (r.y === 1 && r.slug_root) rcnt[r.slug_root] = (rcnt[r.slug_root] || 0) + 1;
     });
     var ebCat = {};
     Object.keys(cmap).forEach(function (c) {
@@ -109,19 +108,18 @@
     var kaO = to.map(function (r) { return r.age_days; }).filter(function (a) { return a !== null; });
     var medO = kaO.length ? median(kaO) : 365;
     var stO = stdize(to.map(function (r) {
-      var a = r.age_days === null ? medO : r.age_days, cnt = rcnt[r.slug_root] || 0;
+      var a = r.age_days === null ? medO : r.age_days;
       var m = {
-        age_years: a / 365.25, log10_tvl: Math.log10(Math.max(1, r.tvl_usd)),
-        c7: clamp(r.change_7d, omS.c7_min, omS.c7_max), cat_eb: ebCat[r.category || 'Other'] || 0,
-        log1p_chains: Math.log1p(r.chains_len), sib_family: r.y === 1 ? (cnt > 1 ? 1 : 0) : (cnt > 0 ? 1 : 0)
+        surv_age: Math.log1p(a / 365.25), log10_tvl: Math.log10(Math.max(1, r.tvl_usd)),
+        c7: clamp(r.change_7d, omS.c7_min, omS.c7_max), cat_eb: ebCat[r.category || 'Other'] || 0
       };
       return omS.terms.map(function (t) { return m[t] || 0; });
     }));
-    var betaO = fitLogistic(stO.X, yO, [0].concat(omS.terms.map(function () { return omS.l2_penalty; })), 30);
+    var betaO = fitLogistic(stO.X, yO, omS.l2_penalties, 30);
 
     return {
-      vm: { terms: vmS.terms, beta: betaM, means: stM.means, stds: stM.stds, med_age: medM },
-      om: { terms: omS.terms, beta: betaO, means: stO.means, stds: stO.stds, eb_cat: ebCat, root_counts: rcnt, med_age: medO, c7_min: omS.c7_min, c7_max: omS.c7_max }
+      vm: { terms: vmS.terms, beta: betaM, med_age: medM },
+      om: { terms: omS.terms, beta: betaO, means: stO.means, stds: stO.stds, eb_cat: ebCat, med_age: medO, c7_min: omS.c7_min, c7_max: omS.c7_max, offlist_stepdown: omS.offlist_stepdown }
     };
   }
 
@@ -130,42 +128,51 @@
     var c7 = ov && ov.change_7d !== undefined ? ov.change_7d : (row.change_7d === null ? 0 : row.change_7d);
     var age = row.age_days !== null && row.age_days !== undefined ? row.age_days : ageDays(asOf, row.listed_at);
     var vm = refit.vm, om = refit.om;
-    var vM = { log_tvl: Math.log(Math.max(1, tvl)), log1p_age: Math.log1p(age === null ? vm.med_age : age) };
-    var lp = vm.beta[0], valParts = [];
+    var vM = { log10_tvl: Math.log10(Math.max(1, tvl)), log1p_age: Math.log1p(age === null ? vm.med_age : age) };
+    var lp = vm.beta[0], valParts = [{ name: 'intercept', raw: 1, beta: vm.beta[0], contrib: vm.beta[0] }];
     for (var j = 0; j < vm.terms.length; j++) {
-      var z = (vM[vm.terms[j]] - vm.means[j]) / vm.stds[j], cb = vm.beta[j + 1] * z;
-      lp += cb; valParts.push({ name: vm.terms[j], z: z, contrib: cb });
+      var x = vM[vm.terms[j]], cb = vm.beta[j + 1] * x;
+      lp += cb; valParts.push({ name: vm.terms[j], raw: x, beta: vm.beta[j + 1], contrib: cb });
     }
-    var cond = Math.max(1, Math.round(Math.exp(lp))), sc = row.conditional_value_usd > 0 ? cond / row.conditional_value_usd : 1;
+    var cond = Math.max(1, Math.round(Math.pow(10, lp))), sc = row.conditional_value_usd > 0 ? cond / row.conditional_value_usd : 1;
     var p10 = Math.max(1, Math.round(row.p10_usd * sc)), p25 = Math.max(p10, Math.round((row.p25_usd || row.p10_usd) * sc));
     var p50 = Math.max(p25, Math.round(row.p50_usd * sc)), p75 = Math.max(p50, Math.round((row.p75_usd || row.p90_usd) * sc));
-    var p90 = Math.max(p75, Math.round(row.p90_usd * sc)), rt = (row.slug || '').split('-')[0];
+    var p90 = Math.max(p75, Math.round(row.p90_usd * sc));
     var oM = {
-      age_years: (age === null ? om.med_age : age) / 365.25, log10_tvl: Math.log10(Math.max(1, tvl)),
-      c7: clamp(c7, om.c7_min, om.c7_max), cat_eb: om.eb_cat[row.category || 'Other'] || 0,
-      log1p_chains: Math.log1p((row.chains || []).length), sib_family: (om.root_counts[rt] || 0) > 0 ? 1 : 0
+      surv_age: Math.log1p((age === null ? om.med_age : age) / 365.25), log10_tvl: Math.log10(Math.max(1, tvl)),
+      c7: clamp(c7, om.c7_min, om.c7_max), cat_eb: om.eb_cat[row.category || 'Other'] || 0
     };
     var zS = om.beta[0], oddsParts = [];
     for (var k = 0; k < om.terms.length; k++) {
       var zo = (oM[om.terms[k]] - om.means[k]) / om.stds[k], co = om.beta[k + 1] * zo;
-      zS += co; oddsParts.push({ name: om.terms[k], z: zo, contrib: co });
+      zS += co; oddsParts.push({ name: om.terms[k], raw: oM[om.terms[k]], contrib: co });
     }
-    var odds = r4(sigmoid(zS));
-    return { conditional_value_usd: cond, p10_usd: p10, p25_usd: p25, p50_usd: p50, p75_usd: p75, p90_usd: p90, token_odds: odds, implied_value_usd: Math.max(1, Math.round(cond * odds)), valParts: valParts, oddsParts: oddsParts };
+    var rawOdds = sigmoid(zS), step = row.parent_linked ? om.offlist_stepdown : 1, odds = r4(rawOdds * step);
+    return {
+      conditional_value_usd: cond, p10_usd: p10, p25_usd: p25, p50_usd: p50, p75_usd: p75, p90_usd: p90,
+      raw_odds: r4(rawOdds), offlist_stepdown: step, token_odds: odds, implied_value_usd: Math.max(1, Math.round(cond * odds)),
+      log10_pred: lp, valParts: valParts, oddsParts: oddsParts
+    };
   }
 
   function computeFarmEcon(row, expVal, tvl, cap, share, holdDays, carryApr) {
-    var steps = row.steps_meta || [], hd = holdDays || row.hold_days || 90, apr = carryApr !== undefined ? carryApr : 0.045;
-    var g = row.farm_gas_usd !== undefined ? row.farm_gas_usd : r2(steps.filter(function (_, i) { return i !== 3; }).reduce(function (s, x) { return s + x.cost_usd; }, 0));
+    var steps = row.steps_meta || [], hd = holdDays || row.hold_days || 30, apr = carryApr !== undefined ? carryApr : 0.045;
+    var g = row.farm_gas_usd !== undefined ? row.farm_gas_usd : r2(steps.filter(function (_, i) { return i !== 5; }).reduce(function (s, x) { return s + x.cost_usd; }, 0));
     var carry = r2(cap * apr * (hd / 365)), tot = r2(g + carry), mins = steps.reduce(function (s, x) { return s + x.time_min; }, 0), hrs = r2(mins / 60);
-    var ret = r2(expVal * share * (cap / Math.max(1, tvl))), netGas = r2(ret - g), gasPh = r2(netGas / Math.max(0.01, hrs));
-    var netCarry = r2(ret - tot), carryPh = r2(netCarry / Math.max(0.01, hrs));
-    var verdict = carryPh >= 25 && netCarry > 0 ? 'STRONG FARM' : (netGas > 0 ? 'MARGINAL' : 'SKIP');
+    var ret = r2(expVal * share * (cap / Math.max(1, tvl))), netEv = r2(ret - tot), netPh = r2(netEv / Math.max(0.01, hrs));
+    var verdict = netPh >= 25 && netEv > 0 ? 'Farm Now' : (netEv > 0 ? 'Marginal' : 'Skip');
     return {
-      gas_usd: g, opp_carry_usd: carry, total_cost_usd: tot, total_minutes: mins, total_hours: hrs, expected_return_usd: ret,
-      net_of_gas_usd: netGas, net_gas_per_hr: gasPh, net_after_carry_usd: netCarry, net_carry_per_hr: carryPh,
-      net_ev_usd: netGas, net_usd_per_hour: gasPh, verdict: verdict, hold_days: hd
+      gas_usd: g, opp_carry_usd: carry, total_cost_usd: tot, total_minutes: mins, total_hours: hrs,
+      expected_return_usd: ret, net_ev_usd: netEv, net_usd_per_hour: netPh, verdict: verdict, hold_days: hd
     };
+  }
+
+  function nearestComps(row, trainMcap, limit) {
+    var cat = row.category || 'Other', lt = Math.log10(Math.max(1, row.tvl_usd));
+    return (trainMcap || []).map(function (c) {
+      var d = (c.category === cat ? 0 : 0.45) + Math.abs(Math.log10(Math.max(1, c.tvl_usd)) - lt);
+      return { name: c.name, slug: c.slug, category: c.category, tvl_usd: c.tvl_usd, mcap_usd: c.mcap_usd, multiple: r2(c.mcap_usd / Math.max(1, c.tvl_usd)), dist: d };
+    }).sort(function (a, b) { return a.dist - b.dist; }).slice(0, limit || 4);
   }
 
   function computeBoardChecksum(rows) {
@@ -191,12 +198,12 @@
       prev = r.implied_value_usd;
       var sm = r2((r.steps_meta || []).reduce(function (s, x) { return s + x.cost_usd; }, 0));
       var ec = computeFarmEcon(r, r.implied_value_usd, r.tvl_usd, data.default_capital_usd, data.default_airdrop_share, data.default_hold_days, data.carry_apr);
-      if (Math.abs(sm - r.farm_cost_usd) > 0.01 || Math.abs(ec.total_cost_usd - r.farm_cost_usd) > 0.01 || Math.abs(ec.total_hours - r.farm_hours) > 0.01) err++;
+      if (Math.abs(sm - r.farm_cost_usd) > 0.01 || Math.abs(ec.total_cost_usd - r.farm_cost_usd) > 0.01 || Math.abs(ec.net_ev_usd - r.net_ev_usd) > 0.01 || Math.abs(ec.total_hours - r.farm_hours) > 0.01) err++;
     });
     var a = data.accounting, chk = computeBoardChecksum(data.rows), chkOk = chk === data.board_checksum, cv5 = data.validation && data.validation.five_fold_cv;
     var nOk = !!(cv5 && cv5.value_noise_rejected && cv5.odds_noise_rejected), sOk = a.ranked_pretoken + a.excluded + a.tokenized === a.total_snapshot && a.watchlist_covered === a.watchlist_total;
     return { refit: rf, checked: data.rows.length, max_usd_drift: maxU, max_pct_drift: r4(maxP), max_beta_diff: maxB, step_sum_mismatches: err, checksum: chk, checksum_ok: chkOk, rank_ok: rOk, noise_rejected: nOk, passed: maxP < 0.001 && err === 0 && sOk && chkOk && rOk && nOk };
   }
 
-  global.RadarModel = { predictRow: predictRow, computeFarmEcon: computeFarmEcon, computeBoardChecksum: computeBoardChecksum, verifyIntegrity: verifyIntegrity };
+  global.RadarModel = { predictRow: predictRow, computeFarmEcon: computeFarmEcon, nearestComps: nearestComps, computeBoardChecksum: computeBoardChecksum, verifyIntegrity: verifyIntegrity };
 })(window);
