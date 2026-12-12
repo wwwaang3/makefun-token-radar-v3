@@ -1,4 +1,4 @@
-// Token Radar v8 UI: Pre-Token Board (17 rows above fold), 4-Signal Factors, Carry-Free Tiers & Separation.
+// Token Radar v9 UI: Pre-Token Board, 4-Signal Factors, Varied Playbooks & Separation.
 (function () {
   'use strict';
 
@@ -6,57 +6,20 @@
   if (!D || !RM) return;
   var root = document.getElementById('radar-root'), I = RM.verifyIntegrity(D), refit = I.refit;
   var SVG_NS = (document.documentElement.namespaceURI || '').replace('1999/xhtml', '2000/svg');
-
-  var st = {
-    tab: 'board', q: '', cohort: 'all', verdict: 'all', category: 'all', sort: 'implied', dir: -1,
-    capitalUsd: D.default_capital_usd || 10000, airdropShare: D.default_airdrop_share || 0.08,
-    selected: null, auditTab: 'excluded'
-  };
-
-  function usd(n) {
-    if (n === null || n === undefined || !isFinite(n)) return 'n/a';
-    var a = Math.abs(n), sg = n < 0 ? '-' : '';
-    if (a >= 1e9) return sg + '$' + (a / 1e9).toFixed(2) + 'B';
-    if (a >= 1e6) return sg + '$' + (a / 1e6).toFixed(1) + 'M';
-    if (a >= 1e4) return sg + '$' + Math.round(a / 1e3) + 'K';
-    if (a >= 1e3) return sg + '$' + Math.round(a).toLocaleString('en-US');
-    return sg + '$' + (a < 10 ? a.toFixed(1) : Math.round(a));
-  }
-  var sUsd = function (n) { return (n > 0 ? '+' : '') + usd(n); };
-  var pct = function (n) { return n === null || n === undefined || !isFinite(n) ? 'n/a' : (n > 0 ? '+' : '') + n.toFixed(1) + '%'; };
+  var st = { tab: 'board', q: '', cohort: 'all', verdict: 'all', category: 'all', sort: 'implied', dir: -1, capitalUsd: D.default_capital_usd || 10000, airdropShare: D.default_airdrop_share || 0.08, selected: null, auditTab: 'excluded' };
+  function usd(n) { if (n === null || n === undefined || !isFinite(n)) return 'n/a'; var a = Math.abs(n), sg = n < 0 ? '-' : ''; return a >= 1e9 ? sg + '$' + (a / 1e9).toFixed(2) + 'B' : a >= 1e6 ? sg + '$' + (a / 1e6).toFixed(1) + 'M' : a >= 1e4 ? sg + '$' + Math.round(a / 1e3) + 'K' : a >= 1e3 ? sg + '$' + Math.round(a).toLocaleString('en-US') : sg + '$' + (a < 10 ? a.toFixed(1) : Math.round(a)); }
+  var sUsd = function (n) { return (n > 0 ? '+' : '') + usd(n); }, pct = function (n) { return n === null || n === undefined || !isFinite(n) ? 'n/a' : (n > 0 ? '+' : '') + n.toFixed(1) + '%'; };
   var ageStr = function (d) { return d === null || d === undefined ? 'unlisted' : (d >= 365 ? (d / 365).toFixed(1) + 'y' : Math.round(d) + 'd'); };
-  var eqStr = function (terms, beta, map) {
-    return beta.map(function (b, i) { return !i ? b.toFixed(3) : (b >= 0 ? ' + ' : ' - ') + Math.abs(b).toFixed(3) + '·' + ((map && map[terms[i - 1]]) || terms[i - 1]); }).join('');
-  };
-
+  var eqStr = function (terms, beta, map) { return beta.map(function (b, i) { return !i ? b.toFixed(3) : (b >= 0 ? ' + ' : ' - ') + Math.abs(b).toFixed(3) + '·' + ((map && map[terms[i - 1]]) || terms[i - 1]); }).join(''); };
   function H(tag, attrs) {
     var n = document.createElement(tag);
     if (typeof attrs === 'string') n.className = attrs;
-    else if (attrs) Object.keys(attrs).forEach(function (k) {
-      if (k === 'c') n.className = attrs[k];
-      else if (k === 't') n.textContent = attrs[k];
-      else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), attrs[k]);
-      else if (attrs[k] !== null && attrs[k] !== undefined) n.setAttribute(k, attrs[k]);
-    });
-    for (var i = 2; i < arguments.length; i++) {
-      var x = arguments[i];
-      if (x === null || x === undefined) continue;
-      if (Array.isArray(x)) x.forEach(function (y) { if (y) n.appendChild(y); });
-      else n.appendChild(typeof x === 'string' ? document.createTextNode(x) : x);
-    }
+    else if (attrs) Object.keys(attrs).forEach(function (k) { if (k === 'c') n.className = attrs[k]; else if (k === 't') n.textContent = attrs[k]; else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), attrs[k]); else if (attrs[k] !== null && attrs[k] !== undefined) n.setAttribute(k, attrs[k]); });
+    for (var i = 2; i < arguments.length; i++) { var x = arguments[i]; if (x === null || x === undefined) continue; if (Array.isArray(x)) x.forEach(function (y) { if (y) n.appendChild(y); }); else n.appendChild(typeof x === 'string' ? document.createTextNode(x) : x); }
     return n;
   }
-  var tx = function (tag, cls, text) { return H(tag, { c: cls, t: text }); };
-  var td = function (cls, kids) { return H('td', cls, kids); };
-  var ths = function (cs) { return H('thead', null, H('tr', null, cs.map(function (t) { return H('th', { t: t }); }))); };
-  var bdg = function (cls, t) { return H('span', { c: 'badge ' + cls, t: t }); };
-
-  function S(tag, attrs) {
-    var n = document.createElementNS(SVG_NS, tag);
-    if (attrs) Object.keys(attrs).forEach(function (k) { if (attrs[k] !== null && attrs[k] !== undefined) n.setAttribute(k, String(attrs[k])); });
-    for (var i = 2; i < arguments.length; i++) if (arguments[i] !== null && arguments[i] !== undefined) n.appendChild(typeof arguments[i] === 'string' ? document.createTextNode(arguments[i]) : arguments[i]);
-    return n;
-  }
+  var tx = function (t, c, s) { return H(t, { c: c, t: s }); }, td = function (c, k) { return H('td', c, k); }, ths = function (cs) { return H('thead', null, H('tr', null, cs.map(function (t) { return H('th', { t: t }); }))); }, bdg = function (c, t) { return H('span', { c: 'badge ' + c, t: t }); };
+  function S(tag, attrs) { var n = document.createElementNS(SVG_NS, tag); if (attrs) Object.keys(attrs).forEach(function (k) { if (attrs[k] !== null && attrs[k] !== undefined) n.setAttribute(k, String(attrs[k])); }); for (var i = 2; i < arguments.length; i++) if (arguments[i] !== null && arguments[i] !== undefined) n.appendChild(typeof arguments[i] === 'string' ? document.createTextNode(arguments[i]) : arguments[i]); return n; }
 
   function readHash() {
     var p = new URLSearchParams(window.location.hash.replace(/^#/, ''));
@@ -99,7 +62,7 @@
   function renderTopBar() {
     var a = D.accounting, tb = function (id, t) { return H('button', { type: 'button', 'aria-pressed': st.tab === id ? 'true' : 'false', t: t, onclick: function () { st.tab = id; writeHash(); render(); } }); };
     return H('header', 'topbar',
-      H('div', null, tx('div', 'eyebrow', 'TOKEN RADAR v8 · PRE-TOKEN LAUNCH INTELLIGENCE · ' + D.as_of), tx('h1', 'top-title', 'Implied Launch Value & Costed Farming Terminal')),
+      H('div', null, tx('div', 'eyebrow', 'TOKEN RADAR v9 · PRE-TOKEN LAUNCH INTELLIGENCE · ' + D.as_of), tx('h1', 'top-title', 'Implied Launch Value & Costed Farming Terminal')),
       H('div', 'top-right', H('nav', { c: 'tabs', 'aria-label': 'Views' }, tb('board', 'Board (' + a.ranked_pretoken + ')'), tb('validation', 'Model & Separation'), tb('tokenized', 'Tokenized (' + a.tokenized + ')')))
     );
   }
@@ -114,20 +77,11 @@
       ['OOS Walk-Forward Model', wf.huber_medae_factor.toFixed(2) + 'x Miss', 'vs ' + wf.starter_medae_factor.toFixed(2) + 'x Starter · 5F AUC ' + cv.odds_roc_auc.toFixed(3)]
     ].map(function (c) { return H('div', 'kpi-card', tx('span', 'kpi-k', c[0]), tx('b', 'kpi-v', c[1]), tx('span', 'kpi-s', c[2])); }));
   }
-
   function renderIntegrity() {
     var a = D.accounting, eq = eqStr(refit.vm.terms, refit.vm.beta, { log10_tvl: 'lgTVL', log1p_age: 'age', c7: '7d', cat_eb: 'catEB' });
-    return H('div', { c: 'integrity-strip', id: 'integrity-strip' }, H('span', 'dot-live'), tx('span', 'integrity-tag', I.passed ? 'LIVE PARITY VERIFIED' : 'ALERT'),
-      tx('span', null, 'log10(Val) = ' + eq + ' · ' + I.checked + '/' + a.ranked_pretoken + ' browser-refit ' + I.max_pct_drift.toFixed(2) + '% drift ($' + I.max_usd_drift + ') · ' + I.checksum + ' · 0 step-sum err · placebos rejected')
-    );
+    return H('div', { c: 'integrity-strip', id: 'integrity-strip' }, H('span', 'dot-live'), tx('span', 'integrity-tag', I.passed ? 'LIVE PARITY VERIFIED' : 'ALERT'), tx('span', null, 'log10(Val) = ' + eq + ' · ' + I.checked + '/' + a.ranked_pretoken + ' browser-refit ' + I.max_pct_drift.toFixed(2) + '% drift ($' + I.max_usd_drift + ') · ' + I.checksum + ' · 0 step-sum err · placebos rejected'));
   }
-
-  function sel(id, opts, val, fn) {
-    var s = H('select', { id: id, onchange: function () { fn(s.value); writeHash(); render(); } },
-      opts.map(function (o) { return H('option', { value: o[0], t: o[1], selected: String(val) === String(o[0]) ? 'selected' : null }); })
-    );
-    return s;
-  }
+  function sel(id, opts, val, fn) { return H('select', { id: id, onchange: function (e) { fn(e.target.value); writeHash(); render(); } }, opts.map(function (o) { return H('option', { value: o[0], t: o[1], selected: String(val) === String(o[0]) ? 'selected' : null }); })); }
 
   function renderFilters(shown) {
     var cats = Array.from(new Set(D.rows.map(function (r) { return r.category || 'Other'; }))).sort(), a = D.accounting;
@@ -165,7 +119,7 @@
           td('num', [H('div', { t: usd(r.tvl_usd) }), tx('div', 'proto-sub num ' + gCls, pct(r.change_7d))]),
           td(null, H('div', 'ci-wrap', H('div', 'ci-top', tx('b', 'num', usd(r.implied_value_usd)), tx('span', 'ci-sub', 'Cond ' + usd(r.conditional_value_usd) + ' [' + usd(r.p25_usd) + '–' + usd(r.p75_usd) + ']')), H('div', { c: 'ci-track', 'aria-hidden': 'true' }, H('div', { c: 'ci-outer', style: 'left:' + oL.toFixed(1) + '%;width:' + (oR - oL).toFixed(1) + '%;' }), H('div', { c: 'ci-range', style: 'left:' + iL.toFixed(1) + '%;width:' + (iR - iL).toFixed(1) + '%;' }), H('div', { c: 'ci-point', style: 'left:' + pt.toFixed(1) + '%;' })))),
           td(null, H('div', 'odds-wrap', tx('b', 'num', (r.token_odds * 100).toFixed(1) + '%'), H('div', { c: 'odds-bar', 'aria-hidden': 'true' }, H('div', { c: 'odds-fill', style: 'width:' + Math.round(r.token_odds * 100) + '%;background:' + (r.token_odds >= 0.7 ? 'var(--acc)' : r.token_odds >= 0.45 ? 'var(--cob)' : 'var(--amb)') })))),
-          td('num', [H('div', { t: '$' + r.live_gas_usd.toFixed(2) + ' · ' + Math.round(r.farm_hours * 60) + 'm' }), tx('div', 'proto-sub', r.cheapest_chain + ' (6 steps)')]),
+          td('num', [H('div', { t: '$' + r.live_gas_usd.toFixed(2) + ' · ' + Math.round(r.farm_hours * 60) + 'm' }), tx('div', 'proto-sub', r.cheapest_chain + ' (' + (r.steps_meta ? r.steps_meta.length : 6) + ' steps)')]),
           td(null, [H('div', { style: 'display:flex;align-items:center;gap:6px;' }, tx('b', 'num ' + hrCls, sUsd(r.live_net_hr) + '/hr'), bdg(vCls[r.live_verdict] || 'badge-core', r.live_verdict)), tx('div', 'proto-sub num', sUsd(r.live_net_ev_usd) + ' net EV (' + usd(r.live_expected_usd) + ' drop)')])
         );
       }))
@@ -273,7 +227,7 @@
         H('div', null,
           H('div', { style: 'display:flex;gap:6px;align-items:center;margin-bottom:2px;flex-wrap:wrap;' }, H('span', { c: 'num', style: 'font-weight:700;color:var(--acc);', t: 'Rank #' + row.rank + ' [' + row.rank_best + '–' + row.rank_worst + ']' }), badges(row)),
           H('h2', { t: row.name }),
-          tx('p', 'proto-sub', (row.category || 'Other') + ' · Route: ' + row.cheapest_chain + ' (' + row.chains.join(', ') + ') · Age: ' + ageStr(row.age_days))
+          tx('p', 'proto-sub', (row.category || 'Other') + ' · Route: ' + row.cheapest_chain + ' (' + (row.chains.length > 6 ? row.chains.slice(0, 6).join(', ') + ' +' + (row.chains.length - 6) + ' more' : row.chains.join(', ')) + ') · Age: ' + ageStr(row.age_days))
         ),
         H('button', { c: 'btn-ghost', type: 'button', t: 'Close', onclick: function () { dialog.close(); } })
       ));
@@ -315,7 +269,7 @@
       dialog.appendChild(H('section', 'd-section',
         H('h3', { t: 'Costed & Timed Playbook (' + row.cheapest_chain + ' · ' + (row.category || 'Other') + ')' }),
         H('ol', 'steps-list', (row.steps_meta || []).map(function (s) {
-          return H('li', null, H('b', { t: s.label + ': ' }), s.action + '.', tx('span', 'step-meta', '[$' + s.cost_usd.toFixed(2) + ' · ' + s.time_min + 'm · ' + s.opp_note + ']'));
+          return H('li', null, H('b', { t: s.label.replace(/^\d+\.\s*/, '') + ': ' }), s.action + '.', tx('span', 'step-meta', '[$' + s.cost_usd.toFixed(2) + ' · ' + s.time_min + 'm · ' + s.opp_note + ']'));
         })),
         H('div', 'step-sum', tx('span', null, 'Gas $' + ec.gas_usd.toFixed(2)), tx('span', null, 'Time: ' + ec.total_minutes + 'm (' + ec.total_hours + 'h)'), tx('span', null, 'Net EV: ' + sUsd(ec.net_ev_usd) + ' (' + sUsd(ec.net_usd_per_hour) + '/hr · ' + ec.verdict + ')'))
       ));

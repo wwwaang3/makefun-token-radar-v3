@@ -1,6 +1,6 @@
-// Token Radar v8 entrypoint (Node 22, standard library only).
+// Token Radar v9 entrypoint (Node 22, standard library only).
 // Reads /input/snapshot.json, runs 758/758 accounting, 4-signal Clean-92 Huber + 518-peer logistic odds,
-// empirical Range Honesty, carry-free costed/timed farm plans, and FNV-1a board checksum.
+// empirical Range Honesty, chain/category-varied 4-8 step playbooks, and FNV-1a board checksum.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -87,9 +87,9 @@ const dossier = buildDossier(out, {
 writeFileSync(join(out, 'dossier.json'), dossier);
 
 process.stdout.write(
-  `token radar v8 [${radar.board_checksum}]: ${radar.accounting.total_snapshot}/${radar.accounting.total_snapshot} accounted ` +
+  `token radar v9 [${radar.board_checksum}]: ${radar.accounting.total_snapshot}/${radar.accounting.total_snapshot} accounted ` +
     `(${radar.accounting.ranked_pretoken} ranked, ${radar.accounting.excluded} excluded, ${radar.accounting.tokenized} tokenized) | ` +
     `WF MedAE ${radar.validation.walk_forward.huber_medae_factor}x | 5F AUC ${radar.validation.five_fold_cv.odds_roc_auc} | ` +
     `WF Range ${radar.validation.range_honesty.wf_p25_75_pct}%/${radar.validation.range_honesty.wf_p10_90_pct}%\n` +
-    `token radar v8: wrote board.json, data.js, dashboard (${dashFiles.length} files), screenshots (${shotFiles.length} images), dossier.json (${dossier.length} bytes)\n`,
+    `token radar v9: wrote board.json, data.js, dashboard (${dashFiles.length} files), screenshots (${shotFiles.length} images), dossier.json (${dossier.length} bytes)\n`,
 );

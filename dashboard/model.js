@@ -64,16 +64,20 @@
   }
 
   function refitModels(data) {
-    var tm = data.train_mcap || [], vmS = data.value_model, ym = tm.map(function (r) { return Math.log10(r.mcap_usd); });
+    var tm = data.train_mcap || [], vmS = data.value_model, gamma = vmS.momentum_gamma || 0, c7i = vmS.terms.indexOf('c7');
+    var ym = tm.map(function (r) { return Math.log10(r.mcap_usd) - gamma * (clamp(r.change_7d || 0, -30, 30) / 100); });
     var base = fitHuber(tm.map(function (r) { return [1, Math.log10(r.tvl_usd)]; }), ym, [0, 0.5], vmS.huber_delta, 25);
     var sr0 = base.res.slice().sort(function (a, b) { return a - b; }), loR = quant(sr0, 0.05), hiR = quant(sr0, 0.95), cRes = {}, ebV = {};
     tm.forEach(function (r, i) { var c = r.category || 'Other'; (cRes[c] = cRes[c] || []).push(clamp(base.res[i], loR, hiR)); });
     Object.keys(cRes).forEach(function (c) { ebV[c] = cRes[c].reduce(function (s, v) { return s + v; }, 0) / (cRes[c].length + 20); });
     var kaM = tm.map(function (r) { return r.age_days; }).filter(function (a) { return a !== null; }), medM = kaM.length ? median(kaM) : 365;
-    var betaM = fitHuber(tm.map(function (r) {
-      var m = { log10_tvl: Math.log10(r.tvl_usd), log1p_age: Math.log1p(r.age_days === null ? medM : r.age_days), c7: clamp(r.change_7d || 0, -30, 30) / 100, cat_eb: ebV[r.category || 'Other'] || 0 };
-      return [1].concat(vmS.terms.map(function (t) { return m[t] || 0; }));
-    }), ym, vmS.l2_penalties, vmS.huber_delta, 35).beta;
+    var fT = c7i >= 0 ? vmS.terms.filter(function (t) { return t !== 'c7'; }) : vmS.terms;
+    var fP = [0].concat(fT.map(function (t) { return t === 'log10_tvl' ? 0.5 : 5; }));
+    var betaC = fitHuber(tm.map(function (r) {
+      var m = { log10_tvl: Math.log10(r.tvl_usd), log1p_age: Math.log1p(r.age_days === null ? medM : r.age_days), cat_eb: ebV[r.category || 'Other'] || 0 };
+      return [1].concat(fT.map(function (t) { return m[t] || 0; }));
+    }), ym, fP, vmS.huber_delta, 35).beta;
+    var betaM = betaC.slice(); if (c7i >= 0) betaM.splice(c7i + 1, 0, gamma);
 
     var to = data.train_odds || [], omS = data.odds_model, yO = to.map(function (r) { return r.y; });
     var pGlob = yO.reduce(function (s, v) { return s + v; }, 0) / Math.max(1, yO.length), prior = Math.log(pGlob / Math.max(1e-9, 1 - pGlob)), cmap = {}, ebO = {};
@@ -87,7 +91,7 @@
     }));
     return {
       vm: { terms: vmS.terms, beta: betaM, med_age: medM, eb_cat: ebV },
-      om: { terms: omS.terms, beta: fitLogistic(stO.X, yO, omS.l2_penalties, 30), means: stO.means, stds: stO.stds, eb_cat: ebO, med_age: medO, c7_min: omS.c7_min, c7_max: omS.c7_max, offlist_stepdown: omS.offlist_stepdown }
+      om: { terms: omS.terms, beta: fitLogistic(stO.X, yO, omS.l2_penalties, 30), means: stO.means, stds: stO.stds, eb_cat: ebO, med_age: medO, c7_min: omS.c7_min, c7_max: omS.c7_max, offlist_stepdown: omS.offlist_stepdown, unlisted_stepdown: omS.unlisted_stepdown }
     };
   }
 
@@ -100,10 +104,11 @@
     var cond = Math.max(1, Math.round(Math.pow(10, lp))), sc = row.conditional_value_usd > 0 ? cond / row.conditional_value_usd : 1;
     var p10 = Math.max(1, Math.round(row.p10_usd * sc)), p25 = Math.max(p10, Math.round((row.p25_usd || row.p10_usd) * sc)), p50 = Math.max(p25, Math.round(row.p50_usd * sc));
     var p75 = Math.max(p50, Math.round((row.p75_usd || row.p90_usd) * sc)), p90 = Math.max(p75, Math.round(row.p90_usd * sc));
-    var oM = { surv_age: Math.log1p((age === null ? om.med_age : age) / 365.25), log10_tvl: Math.log10(Math.max(1, tvl)), c7: clamp(c7, om.c7_min, om.c7_max), cat_eb: om.eb_cat[row.category || 'Other'] || 0 };
+    var unlisted = !row.listed_at, aO = unlisted ? 0 : (age === null ? om.med_age : age);
+    var oM = { surv_age: Math.log1p(aO / 365.25), log10_tvl: Math.log10(Math.max(1, tvl)), c7: clamp(c7, om.c7_min, om.c7_max), cat_eb: om.eb_cat[row.category || 'Other'] || 0 };
     var zS = om.beta[0], oddsParts = [];
     for (var k = 0; k < om.terms.length; k++) { var co = om.beta[k + 1] * ((oM[om.terms[k]] - om.means[k]) / om.stds[k]); zS += co; oddsParts.push({ name: om.terms[k], raw: oM[om.terms[k]], contrib: co }); }
-    var rawOdds = sigmoid(zS), step = row.parent_linked ? om.offlist_stepdown : 1, odds = r4(rawOdds * step);
+    var rawOdds = sigmoid(zS) * (unlisted ? (om.unlisted_stepdown || 0.7) : 1), step = row.parent_linked ? om.offlist_stepdown : 1, odds = r4(rawOdds * step);
     return { conditional_value_usd: cond, p10_usd: p10, p25_usd: p25, p50_usd: p50, p75_usd: p75, p90_usd: p90, raw_odds: r4(rawOdds), offlist_stepdown: step, token_odds: odds, implied_value_usd: Math.max(1, Math.round(cond * odds)), valParts: valParts, oddsParts: oddsParts };
   }
 

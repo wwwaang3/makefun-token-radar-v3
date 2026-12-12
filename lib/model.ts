@@ -170,6 +170,7 @@ export interface ValueModelParams {
   med_age: number;
   l2_penalties: number[];
   huber_delta: number;
+  momentum_gamma: number;
   n_train: number;
   baseline_tvl_beta: number[];
 }
@@ -187,6 +188,7 @@ export interface OddsModelParams {
   k_eb: number;
   l2_penalties: number[];
   offlist_stepdown: number;
+  unlisted_stepdown: number;
   n_train: number;
 }
 
@@ -304,10 +306,12 @@ export class SnapshotError extends Error {
   }
 }
 
-export const MODEL_VERSION = 'huber-clean92-v8';
+export const MODEL_VERSION = 'huber-clean92-v9';
 export const DEFAULT_CAPITAL_USD = 10_000;
 export const DEFAULT_AIRDROP_SHARE = 0.08;
+export const MOMENTUM_GAMMA = 0.15;
 export const OFFLIST_STEPDOWN = 0.55;
+export const UNLISTED_STEPDOWN = 0.7;
 
 const DAY_MS = 86_400_000;
 const VERSIONED_RE = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
@@ -502,8 +506,11 @@ function buildValueFeatures(
 }
 
 function fitValueWithTerms(trainRows: SnapshotProtocol[], terms: string[], asOf: string, otherGrowth?: Map<string, number>) {
+  const c7Idx = terms.indexOf('c7');
+  const gamma = c7Idx >= 0 ? MOMENTUM_GAMMA : 0;
+  const ymRaw = trainRows.map((r) => Math.log10(r.mcap_usd!));
+  const ym = trainRows.map((r, i) => ymRaw[i]! - gamma * (clamp(r.change_7d ?? 0, -30, 30) / 100));
   const lt = trainRows.map((r) => Math.log10(r.tvl_usd));
-  const ym = trainRows.map((r) => Math.log10(r.mcap_usd!));
   const base = fitHuberIRLS(lt.map((v) => [1, v]), ym, [0, 0.5], 1.345, 25);
   const sr0 = [...base.residuals].sort((a, b) => a - b);
   const loR = quantileSorted(sr0, 0.05), hiR = quantileSorted(sr0, 0.95);
@@ -518,13 +525,16 @@ function fitValueWithTerms(trainRows: SnapshotProtocol[], terms: string[], asOf:
   for (const [c, vals] of catRes.entries()) eb_cat[c] = vals.reduce((s, v) => s + v, 0) / (vals.length + 20);
   const knownAges = trainRows.map((r) => ageDays(asOf, r.listed_at)).filter((a): a is number => a !== null).sort((a, b) => a - b);
   const med_age = knownAges.length > 0 ? medianSorted(knownAges) : 365;
-  const raw = buildValueFeatures(trainRows, terms, asOf, med_age, eb_cat, otherGrowth);
-  const means = terms.map(() => 0);
-  const stds = terms.map(() => 1);
+  const fitTerms = c7Idx >= 0 ? terms.filter((t) => t !== 'c7') : terms;
+  const raw = buildValueFeatures(trainRows, fitTerms, asOf, med_age, eb_cat, otherGrowth);
+  const means = terms.map(() => 0), stds = terms.map(() => 1);
   const X = raw.map((row) => [1, ...row]);
+  const fitPens = [0, ...fitTerms.map((t) => (t === 'log10_tvl' ? 0.5 : t.startsWith('noise') || t === 'other_g' ? 0.2 : 5))];
+  const coreFit = fitHuberIRLS(X, ym, fitPens, 1.345, 35);
+  const beta = [...coreFit.beta];
+  if (c7Idx >= 0) beta.splice(c7Idx + 1, 0, MOMENTUM_GAMMA);
   const l2_penalties = [0, ...terms.map((t) => (t === 'log10_tvl' ? 0.5 : t.startsWith('noise') || t === 'other_g' ? 0.2 : 5))];
-  const fit = fitHuberIRLS(X, ym, l2_penalties, 1.345, 35);
-  return { terms, beta: fit.beta, means, stds, med_age, l2_penalties, huber_delta: 1.345, n_train: trainRows.length, baseline_tvl_beta: base.beta, eb_cat, residuals: fit.residuals, weights: fit.weights };
+  return { terms, beta, means, stds, med_age, l2_penalties, huber_delta: 1.345, momentum_gamma: gamma, n_train: trainRows.length, baseline_tvl_beta: base.beta, eb_cat, residuals: coreFit.residuals, weights: coreFit.weights };
 }
 
 function predictValueWithTerms(rows: SnapshotProtocol[], fit: ValueModelParams & { eb_cat: Record<string, number> }, asOf: string, otherGrowth?: Map<string, number>): number[] {
@@ -540,12 +550,12 @@ function buildOddsFeatures(
   rows: SnapshotProtocol[],
   terms: string[],
   asOf: string,
-  medAge: number,
+  unknownAgeDays: number,
   ebCat: Record<string, number>,
   otherGrowth?: Map<string, number>,
 ): number[][] {
   return rows.map((r) => {
-    const a = ageDays(asOf, r.listed_at) ?? medAge;
+    const a = ageDays(asOf, r.listed_at) ?? unknownAgeDays;
     const [n1, n2] = boxMullerNoise(r.slug);
     const map: Record<string, number> = {
       surv_age: Math.log1p(a / 365.25),
@@ -582,7 +592,7 @@ function fitOddsWithTerms(trainRows: SnapshotProtocol[], terms: string[], asOf: 
   const med_age = knownAges.length > 0 ? medianSorted(knownAges) : 365;
   const l2_penalties = [0, ...terms.map((t) => (t === 'cat_eb' ? 35 : t.startsWith('noise') || t === 'other_g' ? 0.2 : 12))];
   if (terms.length === 0) {
-    return { terms: [], beta: [priorLogOdds], raw_beta: [priorLogOdds], means: [], stds: [], eb_cat, med_age, c7_min: -40, c7_max: 40, k_eb, l2_penalties: [0], offlist_stepdown: OFFLIST_STEPDOWN, n_train: trainRows.length };
+    return { terms: [], beta: [priorLogOdds], raw_beta: [priorLogOdds], means: [], stds: [], eb_cat, med_age, c7_min: -40, c7_max: 40, k_eb, l2_penalties: [0], offlist_stepdown: OFFLIST_STEPDOWN, unlisted_stepdown: UNLISTED_STEPDOWN, n_train: trainRows.length };
   }
   const raw = buildOddsFeatures(trainRows, terms, asOf, med_age, eb_cat, otherGrowth);
   const { means, stds } = standardizeFit(raw);
@@ -594,16 +604,17 @@ function fitOddsWithTerms(trainRows: SnapshotProtocol[], terms: string[], asOf: 
     rawIntercept -= s * means[j]!;
     return s;
   });
-  return { terms, beta, raw_beta: [rawIntercept, ...rawSlopes], means, stds, eb_cat, med_age, c7_min: -40, c7_max: 40, k_eb, l2_penalties, offlist_stepdown: OFFLIST_STEPDOWN, n_train: trainRows.length };
+  return { terms, beta, raw_beta: [rawIntercept, ...rawSlopes], means, stds, eb_cat, med_age, c7_min: -40, c7_max: 40, k_eb, l2_penalties, offlist_stepdown: OFFLIST_STEPDOWN, unlisted_stepdown: UNLISTED_STEPDOWN, n_train: trainRows.length };
 }
 
 function predictOddsWithTerms(rows: SnapshotProtocol[], fit: OddsModelParams, asOf: string, otherGrowth?: Map<string, number>): number[] {
   if (fit.terms.length === 0) return rows.map(() => sigmoid(fit.beta[0]!));
-  const raw = buildOddsFeatures(rows, fit.terms, asOf, fit.med_age, fit.eb_cat, otherGrowth);
-  return raw.map((vec) => {
+  const raw = buildOddsFeatures(rows, fit.terms, asOf, 0, fit.eb_cat, otherGrowth);
+  return raw.map((vec, idx) => {
     let z = fit.beta[0]!;
     for (let j = 0; j < vec.length; j++) z += fit.beta[j + 1]! * ((vec[j]! - fit.means[j]!) / fit.stds[j]!);
-    return sigmoid(z);
+    const p = sigmoid(z);
+    return rows[idx]!.listed_at === null ? p * fit.unlisted_stepdown : p;
   });
 }
 
@@ -677,10 +688,13 @@ function evalValueTwoTests(mcapRows: SnapshotProtocol[], terms: string[], asOf: 
 }
 
 function bootstrapHits(tr: SnapshotProtocol[], te: SnapshotProtocol[], terms: string[], asOf: string, rand: () => number) {
-  const fit = fitValueWithTerms(tr, terms, asOf);
-  const Xtr = buildValueFeatures(tr, terms, asOf, fit.med_age, fit.eb_cat).map((r) => [1, ...r]);
-  const ytr = tr.map((r) => Math.log10(r.mcap_usd!));
-  const Xte = buildValueFeatures(te, terms, asOf, fit.med_age, fit.eb_cat).map((r) => [1, ...r]);
+  const fit = fitValueWithTerms(tr, terms, asOf), c7Idx = terms.indexOf('c7'), gamma = fit.momentum_gamma;
+  const fitTerms = c7Idx >= 0 ? terms.filter((t) => t !== 'c7') : terms;
+  const fitPens = [0, ...fitTerms.map((t) => (t === 'log10_tvl' ? 0.5 : t.startsWith('noise') || t === 'other_g' ? 0.2 : 5))];
+  const Xtr = buildValueFeatures(tr, fitTerms, asOf, fit.med_age, fit.eb_cat).map((r) => [1, ...r]);
+  const ytr = tr.map((r) => Math.log10(r.mcap_usd!) - gamma * (clamp(r.change_7d ?? 0, -30, 30) / 100));
+  const Xte = buildValueFeatures(te, fitTerms, asOf, fit.med_age, fit.eb_cat).map((r) => [1, ...r]);
+  const teC7 = te.map((r) => clamp(r.change_7d ?? 0, -30, 30) / 100);
   const medRes = medianSorted([...fit.residuals].sort((a, b) => a - b));
   const cres = fit.residuals.map((r) => r - medRes);
   const B = 200;
@@ -691,9 +705,9 @@ function bootstrapHits(tr: SnapshotProtocol[], te: SnapshotProtocol[], terms: st
       const idx = Math.floor(rand() * tr.length);
       Xb[i] = Xtr[idx]!; yb[i] = ytr[idx]!; wb[i] = fit.weights[idx]!;
     }
-    const bb = fitWeightedRidge(Xb, yb, wb, fit.l2_penalties);
+    const bb = fitWeightedRidge(Xb, yb, wb, fitPens);
     for (let k = 0; k < te.length; k++) {
-      let lp = 0;
+      let lp = gamma * teC7[k]!;
       for (let j = 0; j < bb.length; j++) lp += Xte[k]![j]! * bb[j]!;
       draws[k]![b] = lp + cres[Math.floor(rand() * tr.length)]!;
     }
@@ -951,10 +965,14 @@ function runBootstrap(
   pointOdds: number[],
 ) {
   const nTrain = mcap92.length, nCand = candidates.length, B = 200;
-  const rand = mulberry32(0x20261114);
-  const Xtrain = buildValueFeatures(mcap92, valModel.terms, asOf, valModel.med_age, valModel.eb_cat).map((r) => [1, ...r]);
-  const ytrain = mcap92.map((r) => Math.log10(r.mcap_usd!));
-  const Xcand = buildValueFeatures(candidates, valModel.terms, asOf, valModel.med_age, valModel.eb_cat).map((r) => [1, ...r]);
+  const rand = mulberry32(0x20261114), gamma = valModel.momentum_gamma;
+  const c7Idx = valModel.terms.indexOf('c7');
+  const fitTerms = c7Idx >= 0 ? valModel.terms.filter((t) => t !== 'c7') : valModel.terms;
+  const fitPens = [0, ...fitTerms.map((t) => (t === 'log10_tvl' ? 0.5 : t.startsWith('noise') || t === 'other_g' ? 0.2 : 5))];
+  const Xtrain = buildValueFeatures(mcap92, fitTerms, asOf, valModel.med_age, valModel.eb_cat).map((r) => [1, ...r]);
+  const ytrain = mcap92.map((r) => Math.log10(r.mcap_usd!) - gamma * (clamp(r.change_7d ?? 0, -30, 30) / 100));
+  const Xcand = buildValueFeatures(candidates, fitTerms, asOf, valModel.med_age, valModel.eb_cat).map((r) => [1, ...r]);
+  const candC7 = candidates.map((r) => clamp(r.change_7d ?? 0, -30, 30) / 100);
   const medRes = medianSorted([...valModel.residuals].sort((a, b) => a - b));
   const centeredRes = valModel.residuals.map((r) => r - medRes);
 
@@ -967,10 +985,10 @@ function runBootstrap(
       const idx = Math.floor(rand() * nTrain);
       Xb[i] = Xtrain[idx]!; yb[i] = ytrain[idx]!; wb[i] = valModel.weights[idx]!;
     }
-    const betaB = fitWeightedRidge(Xb, yb, wb, valModel.l2_penalties);
+    const betaB = fitWeightedRidge(Xb, yb, wb, fitPens);
     const expVals = new Array<number>(nCand);
     for (let i = 0; i < nCand; i++) {
-      let lp = 0;
+      let lp = gamma * candC7[i]!;
       for (let j = 0; j < betaB.length; j++) lp += Xcand[i]![j]! * betaB[j]!;
       expVals[i] = Math.pow(10, lp) * pointOdds[i]!;
       valDraws[i]![b] = Math.max(1, Math.round(Math.pow(10, lp + centeredRes[Math.floor(rand() * nTrain)]!)));
@@ -1018,12 +1036,18 @@ function findSiblingTokens(cleanPre: SnapshotProtocol[], tokenized: SnapshotProt
 }
 
 export function cheapestChainProfile(chains: string[]): { primary: string; tier: string; baseTxUsd: number } {
-  const ultraLow = new Set(['Solana', 'Base', 'Arbitrum', 'Optimism', 'Polygon', 'Ink', 'Sui', 'Aptos', 'Tron', 'Stellar']);
-  for (const c of chains) if (ultraLow.has(c)) return { primary: c, tier: 'Ultra-Low Gas Rollup / Fast L1', baseTxUsd: 0.2 };
-  for (const c of chains) if (c !== 'Ethereum' && c !== 'Bitcoin') return { primary: c, tier: 'Low-Fee Alt-L1 / Appchain', baseTxUsd: 0.35 };
-  if (chains.includes('Bitcoin')) return { primary: 'Bitcoin', tier: 'Bitcoin L1/L2 Settlement', baseTxUsd: 0.9 };
-  if (chains.includes('Ethereum')) return { primary: 'Ethereum', tier: 'Ethereum L1 Mainnet', baseTxUsd: 2.8 };
-  return { primary: chains[0] ?? 'Mainnet', tier: 'Standard EVM', baseTxUsd: 0.5 };
+  const sol = 'Solana';
+  const fastMove = new Set(['Sui', 'Stellar', 'Algorand', 'Aptos']);
+  const rollup = new Set(['Base', 'Ink', 'Arbitrum', 'Optimism', 'Monad', 'Flare', 'Plasma', 'Linea', 'Scroll', 'Unichain', 'Sonic']);
+  const altEvm = new Set(['Hyperliquid', 'Hyperliquid L1', 'Binance', 'BSC', 'Avalanche', 'Tron', 'CORE', 'BSquared', 'Ripple', 'Polygon', 'Mezo']);
+  for (const c of chains) if (c === sol) return { primary: c, tier: 'Solana SPL', baseTxUsd: 0.08 };
+  for (const c of chains) if (fastMove.has(c)) return { primary: c, tier: 'Fast Move / Alt-L1', baseTxUsd: 0.11 };
+  for (const c of chains) if (rollup.has(c)) return { primary: c, tier: 'L2 Rollup', baseTxUsd: 0.24 };
+  for (const c of chains) if (altEvm.has(c)) return { primary: c, tier: 'Sidechain / Alt-EVM', baseTxUsd: 0.45 };
+  for (const c of chains) if (c !== 'Ethereum' && c !== 'Bitcoin') return { primary: c, tier: 'Appchain EVM', baseTxUsd: 0.35 };
+  if (chains.includes('Bitcoin')) return { primary: 'Bitcoin', tier: 'Bitcoin L1/L2', baseTxUsd: 1.55 };
+  if (chains.includes('Ethereum')) return { primary: 'Ethereum', tier: 'Ethereum Mainnet', baseTxUsd: 3.6 };
+  return { primary: chains[0] ?? 'Mainnet', tier: 'Standard EVM', baseTxUsd: 0.38 };
 }
 
 function categoryPlaybook(p: SnapshotProtocol, chain: string, cap: number): { deploy: string; cadence: string; rebalance: string; guard: string } {
@@ -1084,6 +1108,74 @@ function categoryPlaybook(p: SnapshotProtocol, chain: string, cap: number): { de
   };
 }
 
+function buildWorkflowSteps(p: SnapshotProtocol, chain: string, tier: string, base: number, cap: number) {
+  const c = (p.category ?? '').toLowerCase(), nm = p.name, chCnt = p.chains.length, big = p.tvl_usd >= 500_000_000;
+  const pb = categoryPlaybook(p, chain, cap), mk = (l: string, a: string, m: number, tm: number, o: string) => ({ label: l, action: a, cost_usd: round2(base * m), time_min: tm, opp_note: o });
+
+  if (chCnt >= 5 || c.includes('restak') || c.includes('curator') || c.includes('allocator')) {
+    const out = [
+      mk('1. Multi-Chain Gas Route', `Bridge and fund dedicated ${chain} (${tier}) wallet for ${nm}`, 0.9, 10, `${chain} gas`),
+      mk('2. Contract & Cap Audit', `Verify ${nm} vault/operator contracts on ${chain} and grant exact allowance`, 1.2, 8, 'Exact allowance'),
+      mk('3. Primary Sleeve Deploy', pb.deploy, 2.0, 20, `${p.category ?? 'Vault'} entry`),
+      mk('4. Bounds & Delegation', pb.cadence, 1.8, 18, 'Risk calibration'),
+      mk('5. Epoch Allocation Check', pb.rebalance, 1.4, 14, 'Epoch cadence'),
+      mk('6. Tranche Rebalance', `Shift under-utilized vault share inside ${nm} without full unwind`, 1.1, 12, 'Zero-slippage trim'),
+      mk('7. Points Proof Export', `${pb.guard}; export ${chain} receipts for snapshot proof`, 0.6, 10, 'Snapshot audit'),
+    ];
+    if (chCnt >= 5 || big) {
+      out.push(mk('8. Cross-Chain Settlement', `Consolidate ${chCnt}-chain receipts on ${nm} and revoke idle allowances`, 1.3, big ? 16 : 12, `${chCnt}ch custody`));
+    }
+    return out;
+  }
+  if (c.includes('perpetual') || c.includes('derivative') || c.includes('options') || c.includes('leveraged') || c.includes('prediction')) {
+    return [
+      mk('1. Margin Gas Setup', `Fund ${chain} (${tier}) wallet and verify gas buffer for ${nm}`, 0.85, 8, `${chain} gas`),
+      mk('2. Margin Approval', `Grant exact USDC/stablecoin allowance to ${nm} settlement router`, 1.15, 6, 'Exact margin cap'),
+      mk('3. Hedged Order Entry', pb.deploy, 2.1, 18, 'Delta-neutral base'),
+      mk('4. Weekly Volume Cadence', pb.cadence, 2.3, 20, 'Maker flow'),
+      mk('5. Funding / Spread Check', `Verify zero liquidation cushion and bounded spread exposure on ${nm}`, 1.2, 12, 'Funding hedge'),
+      mk('6. Epoch Claim & Roll', pb.rebalance, 1.1, 12, 'Roll position'),
+      mk('7. Closeout & Proof Log', `${pb.guard}; archive ${chain} order txids`, 0.5, 8, 'Maker tier audit'),
+    ];
+  }
+  if (c.includes('dex') || c.includes('farm') || c.includes('liquidity') || c.includes('basis')) {
+    return [
+      mk('1. Route & Gas Setup', `Bridge and fund ${chain} (${tier}) address for ${nm}`, 0.8, 8, `${chain} entry`),
+      mk('2. Router Allowance', `Grant exact LP/router approval on verified ${nm} pools`, 1.1, 7, 'Exact allowance'),
+      mk('3. Tight-Range Provision', pb.deploy, 1.9, 18, `${p.category ?? 'DEX'} pool`),
+      mk('4. Fee & Range Monitor', pb.cadence, 1.7, 16, 'Tick management'),
+      mk('5. Harvest & Compound', pb.rebalance, 1.5, 13, 'Fee harvest'),
+      mk('6. LP Receipt Archive', `${pb.guard}; log ${chain} LP position snapshots`, 0.8, 8, 'Pool multiplier'),
+    ];
+  }
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
+    const cdp = c.includes('cdp') || c.includes('collateral');
+    return [
+      mk('1. Wallet & Gas Setup', `Fund ${chain} (${tier}) execution address for ${nm}`, 0.75, 8, `${chain} gas`),
+      mk('2. Collateral Approval', `Set exact collateral allowance on ${nm} (${chain})`, 1.05, cdp ? 8 : 6, 'Safe allowance'),
+      mk('3. Supply & Mint/LTV', pb.deploy, 1.85, cdp ? 16 : 14, 'LTV <= 35%'),
+      mk('4. Utilization Check', pb.cadence, 1.75, cdp ? 16 : 14, 'Health buffer'),
+      mk('5. Interest & Margin', pb.rebalance, 1.3, 10, 'Compound loop'),
+      mk('6. Snapshot Proof', `${pb.guard}; record clean repayment/exit path on ${chain}`, 0.7, cdp ? 10 : 8, 'Lender points'),
+    ];
+  }
+  if (c.includes('yield') || c.includes('staking') || c.includes('payment')) {
+    return [
+      mk('1. Direct Gas & Approval', `Fund ${chain} (${tier}) address and approve single-sided deposit for ${nm}`, 0.95, 6, `${chain} entry`),
+      mk('2. Single-Sided Deposit', pb.deploy, 1.45, 10, 'Zero leverage'),
+      mk('3. Epoch Yield Claim', `${pb.cadence}; ${pb.rebalance}`, 1.25, 10, 'Passive compounding'),
+      mk('4. Custody & Exit Check', `${pb.guard}; verify clean 1:1 receipt unwind on ${chain}`, 0.55, 8, 'Snapshot log'),
+    ];
+  }
+  return [
+    mk('1. Route & Gas Setup', `Bridge/fund dedicated ${chain} (${tier}) wallet for ${nm}`, 0.8, 6, `${chain} gas`),
+    mk('2. Custody Approval', `Grant exact-amount allowance on verified ${nm} contract`, 1.0, 6, 'Exact approval'),
+    mk('3. Position Allocation', pb.deploy, 1.6, 14, `${p.category ?? 'RWA'} vault`),
+    mk('4. Epoch Maintenance', `${pb.cadence}; ${pb.rebalance}`, 1.25, 10, 'Tranche check'),
+    mk('5. Eligibility & Unwind', `${pb.guard}; verify clean redemption path on ${chain}`, 0.55, 10, 'Official audit'),
+  ];
+}
+
 export function buildFarmPlan(
   p: SnapshotProtocol,
   expectedLaunchValueUsd: number,
@@ -1092,18 +1184,7 @@ export function buildFarmPlan(
   airdropShare = DEFAULT_AIRDROP_SHARE,
 ): FarmPlanSummary {
   const { primary, tier, baseTxUsd } = cheapestChainProfile(p.chains);
-  const pb = categoryPlaybook(p, primary, capitalUsd);
-  const c1 = round2(baseTxUsd * 0.9), c2 = round2(baseTxUsd * 1.3), c3 = round2(baseTxUsd * 2.3);
-  const c4 = round2(baseTxUsd * 2.5), c5 = round2(baseTxUsd * 1.5), c6 = round2(baseTxUsd * 0.5);
-
-  const rawSteps = [
-    { label: '1. Route & Gas Setup', action: `Bridge/fund dedicated wallet on ${primary} (${tier}) for ${p.name}`, cost_usd: c1, time_min: 10, opp_note: `${primary} entry` },
-    { label: '2. Approval Hygiene', action: `Verify ${p.name} contracts on ${primary} explorer and set exact allowance`, cost_usd: c2, time_min: 8, opp_note: 'Exact approval' },
-    { label: '3. Core Allocation', action: pb.deploy, cost_usd: c3, time_min: 22, opp_note: `${p.category ?? 'DeFi'} core` },
-    { label: '4. Epoch Cadence', action: pb.cadence, cost_usd: c4, time_min: 24, opp_note: 'Weekly activity' },
-    { label: '5. Rebalance & Claim', action: pb.rebalance, cost_usd: c5, time_min: 14, opp_note: 'Health check' },
-    { label: '6. Verify & Unwind Plan', action: `${pb.guard}; export ${primary} txids for clean post-TGE exit`, cost_usd: c6, time_min: 12, opp_note: 'Official portal' },
-  ];
+  const rawSteps = buildWorkflowSteps(p, primary, tier, baseTxUsd, capitalUsd);
 
   const steps: FarmStepDetail[] = rawSteps.map((s) => {
     let text = `${s.label}: ${s.action}. Gas: $${s.cost_usd.toFixed(2)} (${s.opp_note}). Time: ${s.time_min} min.`;
