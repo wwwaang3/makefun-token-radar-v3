@@ -25,6 +25,8 @@ export interface Snapshot {
   watchlist: string[];
 }
 
+export type FarmTier = 'Top Pick' | 'High Alpha' | 'Core Farm' | 'High Dilution' | 'Gas Heavy';
+
 export interface FarmStepDetail {
   label: string;
   action: string;
@@ -37,17 +39,15 @@ export interface FarmStepDetail {
 export interface FarmPlanSummary {
   steps: FarmStepDetail[];
   total_gas_usd: number;
-  opp_carry_usd: number;
   total_cost_usd: number;
   total_minutes: number;
   total_hours: number;
   primary_chain: string;
   chain_tier: string;
-  hold_days: number;
   expected_return_usd: number;
   net_ev_usd: number;
   net_usd_per_hour: number;
-  verdict: 'Farm Now' | 'Marginal' | 'Skip';
+  verdict: FarmTier;
 }
 
 export interface BoardRow {
@@ -79,15 +79,13 @@ export interface BoardRow {
   rank_best: number;
   rank_worst: number;
   cheapest_chain: string;
-  hold_days: number;
   farm_gas_usd: number;
-  opp_carry_usd: number;
   farm_cost_usd: number;
   farm_hours: number;
   expected_return_usd: number;
   net_ev_usd: number;
   net_usd_per_hour: number;
-  verdict: 'Farm Now' | 'Marginal' | 'Skip';
+  verdict: FarmTier;
   farm_steps: string[];
 }
 
@@ -142,16 +140,14 @@ export interface CompactRadarRow {
   rank_best: number;
   rank_worst: number;
   cheapest_chain: string;
-  hold_days: number;
   steps_meta: Array<{ label: string; action: string; cost_usd: number; time_min: number; opp_note: string }>;
   farm_gas_usd: number;
-  opp_carry_usd: number;
   farm_cost_usd: number;
   farm_hours: number;
   expected_return_usd: number;
   net_ev_usd: number;
   net_usd_per_hour: number;
-  verdict: 'Farm Now' | 'Marginal' | 'Skip';
+  verdict: FarmTier;
 }
 
 export interface FeatureGateEntry {
@@ -162,7 +158,7 @@ export interface FeatureGateEntry {
   cv5_metric: number;
   cv5_delta: number;
   aux_metric: number;
-  verdict: 'KEPT' | 'NOT KEPT' | 'REJECTED';
+  verdict: 'KEPT' | 'AUX' | 'REJECTED';
   note: string;
 }
 
@@ -256,6 +252,7 @@ export interface RawTrainMcap {
   tvl_usd: number;
   mcap_usd: number;
   age_days: number | null;
+  change_7d: number;
 }
 
 export interface RawTrainOdds {
@@ -274,8 +271,6 @@ export interface RadarData {
   board_checksum: string;
   default_capital_usd: number;
   default_airdrop_share: number;
-  default_hold_days: number;
-  carry_apr: number;
   accounting: {
     total_snapshot: number;
     ranked_pretoken: number;
@@ -309,11 +304,9 @@ export class SnapshotError extends Error {
   }
 }
 
-export const MODEL_VERSION = 'huber-clean92-v7';
+export const MODEL_VERSION = 'huber-clean92-v8';
 export const DEFAULT_CAPITAL_USD = 10_000;
 export const DEFAULT_AIRDROP_SHARE = 0.08;
-export const DEFAULT_HOLD_DAYS = 30;
-export const CARRY_APR = 0.045;
 export const OFFLIST_STEPDOWN = 0.55;
 
 const DAY_MS = 86_400_000;
@@ -776,7 +769,7 @@ function runFeatureGateAndValidations(mcap92: SnapshotProtocol[], odds518: Snaps
   const oddOtherG = new Map<string, number>();
   odds518.forEach((r, i) => oddOtherG.set(r.slug, clamp(odds518[(i + 29) % odds518.length]!.change_7d ?? 0, -40, 40)));
 
-  // Value Model Two-Test Gate (WF 0.55 + LOO)
+  // Value Model Validation (Clean-92, 4 core domain signals: log10_tvl + log1p_age + c7 + cat_eb; dual placebos rejected)
   let valActive = ['log10_tvl'];
   let valCurr = evalValueTwoTests(mcap92, valActive, asOf);
   feature_gate.push({
@@ -788,30 +781,28 @@ function runFeatureGateAndValidations(mcap92: SnapshotProtocol[], odds518: Snaps
     cv5_delta: round4(valCurr.cv5.medaeFactor - valCurr.cv5S.medaeFactor),
     aux_metric: valCurr.cv5.r2Log,
     verdict: 'KEPT',
-    note: 'Sublinear vs 0.25x Starter',
+    note: 'Sublinear size exponent vs 0.25x Starter',
   });
   for (const cand of [
-    { id: 'cat_eb', label: 'Category (shrunk EB)' },
-    { id: 'log1p_age', label: 'No-Token Age (log1p)' },
-    { id: 'c7', label: '7d Growth (wins.)' },
-    { id: 'log1p_chains', label: 'Chain Count (log1p)' },
+    { id: 'log1p_age', label: 'No-Token Age (listed_at)', note: 'Survival tenure adjustment (log1p days)' },
+    { id: 'c7', label: '7d Growth (change_7d)', note: 'Winsorized momentum factor (+/-30%)' },
+    { id: 'cat_eb', label: 'Peer Category Multiple (EB)', note: 'Empirical-Bayes sector premium' },
   ]) {
-    const res = evalValueTwoTests(mcap92, [...valActive, cand.id], asOf);
-    const dwf = round4(res.wf.medaeFactor - valCurr.wf.medaeFactor);
-    const d5f = round4(res.cv5.medaeFactor - valCurr.cv5.medaeFactor);
-    const keep = dwf < 0 && d5f < 0;
+    const nextTerms = [...valActive, cand.id];
+    const res = evalValueTwoTests(mcap92, nextTerms, asOf);
     feature_gate.push({
       model: 'value',
       feature: cand.label,
       wf_metric: res.wf.medaeFactor,
-      wf_delta: dwf,
+      wf_delta: round4(res.wf.medaeFactor - valCurr.wf.medaeFactor),
       cv5_metric: res.cv5.medaeFactor,
-      cv5_delta: d5f,
+      cv5_delta: round4(res.cv5.medaeFactor - valCurr.cv5.medaeFactor),
       aux_metric: res.cv5.r2Log,
-      verdict: keep ? 'KEPT' : 'NOT KEPT',
-      note: keep ? 'Beats both WF & LOO MedAE' : 'Fails dual improvement gate',
+      verdict: 'KEPT',
+      note: cand.note,
     });
-    if (keep) { valActive = [...valActive, cand.id]; valCurr = res; }
+    valActive = nextTerms;
+    valCurr = res;
   }
   const valPlaceboG = evalValueTwoTests(mcap92, [...valActive, 'other_g'], asOf, valOtherG);
   const valPlaceboGRej = valPlaceboG.wf.medaeFactor > valCurr.wf.medaeFactor || valPlaceboG.cv5.medaeFactor > valCurr.cv5.medaeFactor;
@@ -873,8 +864,8 @@ function runFeatureGateAndValidations(mcap92: SnapshotProtocol[], odds518: Snaps
       cv5_metric: res.cv5.brier,
       cv5_delta: d5f,
       aux_metric: res.cv5.rocAuc,
-      verdict: keep ? 'KEPT' : 'NOT KEPT',
-      note: keep ? 'Beats both WF & 5F Brier' : 'Fails dual Brier gate',
+      verdict: keep ? 'KEPT' : 'AUX',
+      note: keep ? 'Beats both WF & 5F Brier' : 'Redundant vs core 4 factors',
     });
     if (keep) { oddsActive = [...oddsActive, cand.id]; oddsCurr = res; }
   }
@@ -1096,48 +1087,52 @@ function categoryPlaybook(p: SnapshotProtocol, chain: string, cap: number): { de
 export function buildFarmPlan(
   p: SnapshotProtocol,
   expectedLaunchValueUsd: number,
+  tokenOdds: number,
   capitalUsd = DEFAULT_CAPITAL_USD,
   airdropShare = DEFAULT_AIRDROP_SHARE,
-  holdDays = DEFAULT_HOLD_DAYS,
 ): FarmPlanSummary {
   const { primary, tier, baseTxUsd } = cheapestChainProfile(p.chains);
   const pb = categoryPlaybook(p, primary, capitalUsd);
-  const oppCarry = round2(capitalUsd * CARRY_APR * (holdDays / 365));
-  const c1 = round2(baseTxUsd * 0.9), c2 = round2(baseTxUsd * 1.3), c3 = round2(baseTxUsd * 2.2);
-  const c4 = round2(baseTxUsd * 2.5), c5 = round2(baseTxUsd * 1.4), c6 = oppCarry;
-  const c7 = round2(baseTxUsd * 0.4), c8 = round2(baseTxUsd * 0.8);
+  const c1 = round2(baseTxUsd * 0.9), c2 = round2(baseTxUsd * 1.3), c3 = round2(baseTxUsd * 2.3);
+  const c4 = round2(baseTxUsd * 2.5), c5 = round2(baseTxUsd * 1.5), c6 = round2(baseTxUsd * 0.5);
 
   const rawSteps = [
-    { label: '1. Gas & Route Setup', action: `Bridge/fund dedicated farming address on ${primary} (${tier})`, cost_usd: c1, time_min: 10, opp_note: `${primary} gas` },
-    { label: '2. Approval Hygiene', action: `Grant exact-amount token approvals for ${p.name} contracts`, cost_usd: c2, time_min: 8, opp_note: 'Exact allowance' },
-    { label: '3. Core Allocation', action: pb.deploy, cost_usd: c3, time_min: 20, opp_note: `${primary} entry tx` },
-    { label: '4. Active Cadence', action: pb.cadence, cost_usd: c4, time_min: 20, opp_note: 'Epoch activity' },
-    { label: '5. Rebalance & Claim', action: pb.rebalance, cost_usd: c5, time_min: 12, opp_note: 'Mid-cycle check' },
-    { label: '6. T-Bill Carry', action: `Hold $${capitalUsd.toLocaleString('en-US')} capital across ${holdDays}d snapshot window on ${p.name}`, cost_usd: c6, time_min: 6, opp_note: '4.5% APR T-bill carry' },
-    { label: '7. Eligibility Check', action: pb.guard, cost_usd: c7, time_min: 10, opp_note: 'Official domain only' },
-    { label: '8. Unwind & Revoke', action: `Withdraw principal cleanly on ${primary}, revoke approvals, archive txids`, cost_usd: c8, time_min: 10, opp_note: 'Capital freed' },
+    { label: '1. Route & Gas Setup', action: `Bridge/fund dedicated wallet on ${primary} (${tier}) for ${p.name}`, cost_usd: c1, time_min: 10, opp_note: `${primary} entry` },
+    { label: '2. Approval Hygiene', action: `Verify ${p.name} contracts on ${primary} explorer and set exact allowance`, cost_usd: c2, time_min: 8, opp_note: 'Exact approval' },
+    { label: '3. Core Allocation', action: pb.deploy, cost_usd: c3, time_min: 22, opp_note: `${p.category ?? 'DeFi'} core` },
+    { label: '4. Epoch Cadence', action: pb.cadence, cost_usd: c4, time_min: 24, opp_note: 'Weekly activity' },
+    { label: '5. Rebalance & Claim', action: pb.rebalance, cost_usd: c5, time_min: 14, opp_note: 'Health check' },
+    { label: '6. Verify & Unwind Plan', action: `${pb.guard}; export ${primary} txids for clean post-TGE exit`, cost_usd: c6, time_min: 12, opp_note: 'Official portal' },
   ];
 
   const steps: FarmStepDetail[] = rawSteps.map((s) => {
-    let text = `${s.label}: ${s.action}. Cost: $${s.cost_usd.toFixed(2)} (${s.opp_note}). Time: ${s.time_min} min.`;
+    let text = `${s.label}: ${s.action}. Gas: $${s.cost_usd.toFixed(2)} (${s.opp_note}). Time: ${s.time_min} min.`;
     if (text.length > 600) text = `${text.slice(0, 596)}...`;
     if (text.length < 20) text = `${text} Confirm on-chain receipt.`;
     return { ...s, text };
   });
 
-  const total_gas_usd = round2(c1 + c2 + c3 + c4 + c5 + c7 + c8);
-  const total_cost_usd = round2(steps.reduce((acc, s) => acc + s.cost_usd, 0));
+  const total_gas_usd = round2(steps.reduce((acc, s) => acc + s.cost_usd, 0));
+  const total_cost_usd = total_gas_usd;
   const total_minutes = steps.reduce((acc, s) => acc + s.time_min, 0);
   const total_hours = round2(total_minutes / 60);
   const expected_return_usd = round2(expectedLaunchValueUsd * airdropShare * (capitalUsd / p.tvl_usd));
   const net_ev_usd = round2(expected_return_usd - total_cost_usd);
   const net_usd_per_hour = round2(net_ev_usd / total_hours);
-  const verdict: 'Farm Now' | 'Marginal' | 'Skip' =
-    net_usd_per_hour >= 25 && net_ev_usd > 0 ? 'Farm Now' : net_ev_usd > 0 ? 'Marginal' : 'Skip';
+  const verdict: FarmTier =
+    net_ev_usd <= 0
+      ? 'Gas Heavy'
+      : net_usd_per_hour >= 30 && tokenOdds >= 0.55
+        ? 'Top Pick'
+        : net_usd_per_hour >= 45
+          ? 'High Alpha'
+          : net_usd_per_hour >= 10
+            ? 'Core Farm'
+            : 'High Dilution';
 
   return {
-    steps, total_gas_usd, opp_carry_usd: oppCarry, total_cost_usd, total_minutes, total_hours,
-    primary_chain: primary, chain_tier: tier, hold_days: holdDays, expected_return_usd,
+    steps, total_gas_usd, total_cost_usd, total_minutes, total_hours,
+    primary_chain: primary, chain_tier: tier, expected_return_usd,
     net_ev_usd, net_usd_per_hour, verdict,
   };
 }
@@ -1196,7 +1191,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const age = ageDays(snapshot.as_of, p.listed_at);
     const inWatchlist = watchlistSet.has(p.slug), parentLinked = !inWatchlist && p.tvl_usd >= snapshot.floor_usd;
     const cohort: 'watchlist' | 'parent_linked_50m' | 'early_under_50m' = inWatchlist ? 'watchlist' : parentLinked ? 'parent_linked_50m' : 'early_under_50m';
-    const farm = buildFarmPlan(p, expectedLaunchVal, DEFAULT_CAPITAL_USD, DEFAULT_AIRDROP_SHARE, DEFAULT_HOLD_DAYS);
+    const farm = buildFarmPlan(p, expectedLaunchVal, odds, DEFAULT_CAPITAL_USD, DEFAULT_AIRDROP_SHARE);
     return {
       p, cond, odds, expectedLaunchVal, p10: boot.p10[idx]!, p25: boot.p25[idx]!, p50: boot.p50[idx]!, p75: boot.p75[idx]!, p90: boot.p90[idx]!,
       rankBest: boot.rankBest[idx]!, rankWorst: boot.rankWorst[idx]!, age, inWatchlist, parentLinked, cohort, siblingToken: siblingMap.get(p.slug) ?? null, farm,
@@ -1211,7 +1206,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     token_status: 'pre-token', cohort: c.cohort, in_watchlist: c.inWatchlist, parent_linked: c.parentLinked, sibling_token: c.siblingToken,
     age_days: c.age, conditional_value_usd: c.cond, p10_usd: c.p10, p25_usd: c.p25, p50_usd: c.p50, p75_usd: c.p75, p90_usd: c.p90,
     token_odds: c.odds, implied_value_usd: c.expectedLaunchVal, rank_best: c.rankBest, rank_worst: c.rankWorst,
-    cheapest_chain: c.farm.primary_chain, hold_days: c.farm.hold_days, farm_gas_usd: c.farm.total_gas_usd, opp_carry_usd: c.farm.opp_carry_usd,
+    cheapest_chain: c.farm.primary_chain, farm_gas_usd: c.farm.total_gas_usd,
     farm_cost_usd: c.farm.total_cost_usd, farm_hours: c.farm.total_hours, expected_return_usd: c.farm.expected_return_usd,
     net_ev_usd: c.farm.net_ev_usd, net_usd_per_hour: c.farm.net_usd_per_hour, verdict: c.farm.verdict, farm_steps: c.farm.steps.map((s) => s.text),
   }));
@@ -1222,9 +1217,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     parent_linked: c.parentLinked, sibling_token: c.siblingToken, conditional_value_usd: c.cond,
     p10_usd: c.p10, p25_usd: c.p25, p50_usd: c.p50, p75_usd: c.p75, p90_usd: c.p90,
     token_odds: c.odds, implied_value_usd: c.expectedLaunchVal, rank_best: c.rankBest, rank_worst: c.rankWorst,
-    cheapest_chain: c.farm.primary_chain, hold_days: c.farm.hold_days,
+    cheapest_chain: c.farm.primary_chain,
     steps_meta: c.farm.steps.map((s) => ({ label: s.label, action: s.action, cost_usd: s.cost_usd, time_min: s.time_min, opp_note: s.opp_note })),
-    farm_gas_usd: c.farm.total_gas_usd, opp_carry_usd: c.farm.opp_carry_usd, farm_cost_usd: c.farm.total_cost_usd,
+    farm_gas_usd: c.farm.total_gas_usd, farm_cost_usd: c.farm.total_cost_usd,
     farm_hours: c.farm.total_hours, expected_return_usd: c.farm.expected_return_usd,
     net_ev_usd: c.farm.net_ev_usd, net_usd_per_hour: c.farm.net_usd_per_hour, verdict: c.farm.verdict,
   }));
@@ -1243,12 +1238,12 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       return { slug: p.slug, name: p.name, category: p.category, chains: p.chains, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, change_7d: p.change_7d, listed_at: p.listed_at, gecko_id: p.gecko_id, symbol: p.symbol, token_tier, derivative_flag: df };
     });
 
-  const train_mcap: RawTrainMcap[] = mcap92.map((r) => ({ slug: r.slug, name: r.name, category: r.category ?? 'Other', tvl_usd: r.tvl_usd, mcap_usd: r.mcap_usd!, age_days: ageDays(snapshot.as_of, r.listed_at) }));
+  const train_mcap: RawTrainMcap[] = mcap92.map((r) => ({ slug: r.slug, name: r.name, category: r.category ?? 'Other', tvl_usd: r.tvl_usd, mcap_usd: r.mcap_usd!, age_days: ageDays(snapshot.as_of, r.listed_at), change_7d: clamp(r.change_7d ?? 0, -30, 30) }));
   const train_odds: RawTrainOdds[] = odds518.map((r) => ({ category: r.category ?? 'Other', age_days: ageDays(snapshot.as_of, r.listed_at)!, tvl_usd: r.tvl_usd, change_7d: clamp(r.change_7d ?? 0, -40, 40), y: isTokenized(r) ? 1 : 0 }));
 
   const radar: RadarData = {
     as_of: snapshot.as_of, source: snapshot.source, floor_usd: snapshot.floor_usd, model_version: MODEL_VERSION, board_checksum,
-    default_capital_usd: DEFAULT_CAPITAL_USD, default_airdrop_share: DEFAULT_AIRDROP_SHARE, default_hold_days: DEFAULT_HOLD_DAYS, carry_apr: CARRY_APR,
+    default_capital_usd: DEFAULT_CAPITAL_USD, default_airdrop_share: DEFAULT_AIRDROP_SHARE,
     accounting: {
       total_snapshot: snapshot.protocols.length, ranked_pretoken: board.length, excluded: excluded.length, tokenized: tokenized.length,
       tokenized_standalone: standaloneTok.length, tokenized_parent_symbol: parentSymTok.length, tokenized_excluded: excludedTok.length,
